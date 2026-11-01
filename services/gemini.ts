@@ -1,8 +1,16 @@
 
-import { GoogleGenAI, Type, Modality, Blob } from "@google/genai";
+import { Blob } from "@google/genai";
 import { TEFSection, EvaluationResult, TEFTask } from "../types";
 import { makeExamInstructions } from "./prompts/examiner";
-import { buildRubricSystemPrompt, buildEvaluationUserMessage } from "./prompts/evaluation";
+import { connectLiveProxy } from "./geminiLiveProxy";
+
+/** Resolved lazily so Node imports of this module don't crash on import.meta.env. */
+function getBackendUrl(): string {
+  if (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_BACKEND_URL) {
+    return (import.meta as any).env.VITE_BACKEND_URL as string;
+  }
+  return 'http://localhost:3001';
+}
 
 /**
  * Normalize and validate evaluation result to ensure all fields are present
@@ -14,7 +22,7 @@ import { buildRubricSystemPrompt, buildEvaluationUserMessage } from "./prompts/e
  * @param taskPartA - Task A with modelAnswer from knowledge base (if available)
  * @param taskPartB - Task B with modelAnswer from knowledge base (if available)
  */
-function normalizeEvaluationResult(
+export function normalizeEvaluationResult(
   result: any, 
   section: TEFSection,
   mode?: string,
@@ -144,24 +152,10 @@ function normalizeCriteria(criteria: any, section?: TEFSection): Record<string, 
   return validCriteria;
 }
 
-// Get API key and validate
-const apiKey = process.env.API_KEY || process.env.GEMINI_API_KEY || '';
-
-if (!apiKey) {
-  console.error('❌ GEMINI_API_KEY is missing!');
-  console.error('Please create a .env.local file in the project root with:');
-  console.error('GEMINI_API_KEY=your_api_key_here');
-  console.error('Then restart the dev server (npm run dev)');
-}
-
-// Remove any whitespace that might have been accidentally included
-const cleanApiKey = apiKey.trim();
-
-if (cleanApiKey && cleanApiKey.length < 20) {
-  console.warn('⚠️ API key seems too short. Make sure you copied the full key from Gemini console.');
-}
-
-const ai = new GoogleGenAI({ apiKey: cleanApiKey });
+// NOTE: The Gemini API key lives only on the server.
+// All AI calls that previously used a frontend SDK instance now proxy through
+// the backend (`/api/gemini-live` for live sessions, `/api/transcribe` for
+// audio transcription). The @google/genai SDK is no longer instantiated here.
 
 // Live API response timeout configuration
 // Adjust these values to control response wait times
@@ -315,7 +309,10 @@ function blobToBase64(blob: globalThis.Blob): Promise<string> {
 
 export const geminiService = {
 
-  async transcribeAudio(audioBlob: globalThis.Blob): Promise<{
+  async transcribeAudio(
+    audioBlob: globalThis.Blob,
+    getToken: () => Promise<string | null>,
+  ): Promise<{
     transcript: string;
     fluency_analysis?: {
       hesitation_rate?: string;
@@ -325,449 +322,43 @@ export const geminiService = {
       fluency_comment?: string;
     };
   }> {
-    try {
-      // Convert blob to base64 (MediaRecorder often yields audio/webm or audio/ogg)
-      const base64 = await blobToBase64(audioBlob);
-      const mimeType =
-        audioBlob.type && /^audio\//i.test(audioBlob.type)
-          ? audioBlob.type.split(';')[0].trim()
-          : 'audio/wav';
+    const token = await getToken();
+    if (!token) throw new Error('Not authenticated — cannot transcribe audio');
 
-      const response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: [{
-          parts: [{
-            inlineData: {
-              mimeType,
-              data: base64
-            }
-          }, {
-            text: [
-              "You will receive an audio recording of a two-speaker conversation for a TEF Canada oral exam simulation.",
-              "",
-              "Speaker assumptions:",
-              "- The FIRST voice that speaks is the HUMAN CANDIDATE (label: \"User:\").",
-              "- The SECOND voice is the AI EXAMINER (label: \"Examiner:\").",
-              "",
-              "Your tasks (ALL required):",
-              "1) Use your built-in diarization to separate speakers.",
-              "2) Produce a clean, continuous transcript in FRENCH, with natural spacing and punctuation.",
-              "3) Prefix each utterance or paragraph with either \"User:\" or \"Examiner:\" to indicate the speaker.",
-              "4) Retain BOTH speakers' contributions in the transcript.",
-              "",
-              "STRICT TRANSCRIPTION RULES (VERY IMPORTANT):",
-              "- Only transcribe words that are actually present in the AUDIO.",
-              "- If the recording is short, the transcript MUST also be short.",
-              "- Do NOT invent, extend, or continue the conversation beyond what is heard.",
-              "- Do NOT repeat the same question or sentence many times unless the AUDIO itself clearly repeats it.",
-              "- The \"Examiner:\" lines must reflect ONLY what the examiner voice says in the audio, nothing more.",
-              "",
-              "5) Do NOT add any explanations or commentary in the transcript—only the labeled dialogue text.",
-              "",
-              "6) Analyse ONLY the User's speech (the candidate) for fluency and disfluencies.",
-              "   Consider: hesitations (\"euh\", long pauses, restarts), filler words, average pause duration, and self-corrections.",
-              "",
-              "IMPORTANT OUTPUT FORMAT:",
-              "- You must return ONLY valid JSON matching this schema:",
-              "{",
-              "  \"transcript\": string,  // diarized dialogue in French, with lines like 'User: ...' and 'Examiner: ...', no extra comments",
-              "  \"fluency_analysis\": {",
-              "    \"hesitation_rate\": string,           // one of: \"low\", \"medium\", \"high\"",
-              "    \"filler_words_per_min\": number,     // approximate numeric count per minute, based on User's speech",
-              "    \"average_pause_seconds\": number,    // approximate average pause length in seconds between User phrases",
-              "    \"self_corrections\": number,         // approximate count of times the User restarts or clearly corrects themselves",
-              "    \"fluency_comment\": string           // short English summary of the User's fluency (hesitations, fillers, rhythm)",
-              "  }",
-              "}"
-            ].join("\n")
-          }]
-        }],
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              transcript: { type: Type.STRING },
-              fluency_analysis: {
-                type: Type.OBJECT,
-                properties: {
-                  hesitation_rate: { type: Type.STRING },
-                  filler_words_per_min: { type: Type.NUMBER },
-                  average_pause_seconds: { type: Type.NUMBER },
-                  self_corrections: { type: Type.NUMBER },
-                  fluency_comment: { type: Type.STRING },
-                },
-              },
-            },
-          },
-        }
-      });
+    const form = new FormData();
+    form.append('audio', audioBlob, 'recording.webm');
 
-      let parsed: any;
-      try {
-        parsed = response.text ? JSON.parse(response.text) : {};
-      } catch (e) {
-        console.error('❌ Failed to parse transcription JSON, falling back to raw text:', e);
-        return {
-          transcript: (response.text || '').trim(),
-        };
-      }
+    const response = await fetch(`${getBackendUrl()}/api/transcribe`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+    });
 
-      const transcript = (parsed?.transcript ?? '').toString().trim();
-      const fluency_analysis = parsed?.fluency_analysis && typeof parsed.fluency_analysis === 'object'
-        ? parsed.fluency_analysis
-        : undefined;
-
-      return {
-        transcript,
-        fluency_analysis,
-      };
-    } catch (error: any) {
-      console.error('❌ Error transcribing audio:', error);
-      throw error;
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(`Transcription failed (${response.status}): ${text}`);
     }
+
+    return response.json();
   },
 
   async connectLive(
-    callbacks: any, 
-    task: TEFTask, 
-    part: 'A' | 'B', 
+    callbacks: any,
+    task: TEFTask,
+    part: 'A' | 'B',
     ocrFacts?: string[],
     options?: {
-      responseTimeout?: number; // Timeout for waiting for AI response (ms)
-      turnDetectionTimeout?: number; // Timeout for detecting user turn end (ms)
-    }
+      responseTimeout?: number;
+      turnDetectionTimeout?: number;
+    },
+    getToken?: () => Promise<string | null>,
   ) {
-    // Use the new prompt system
-    const systemInstruction = makeExamInstructions(task, part, ocrFacts);
-
-    // Section B: No compression to preserve full conversation history
-    // Section A: Use compression for cost optimization (shorter, simpler interactions)
-    const isSectionB = part === 'B';
-    // SDK types use string token counts; Gemini 3.1 Live rejects this block — omit for that model.
-    const contextWindowConfig = isSectionB
-      ? {
-          slidingWindow: { targetTokens: '10000' },
-          triggerTokens: '12000',
-        }
-      : {
-          slidingWindow: { targetTokens: '500' },
-          triggerTokens: '750',
-        };
-
-    const config: any = {
-      responseModalities: [Modality.AUDIO],
-      speechConfig: {
-        voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Puck' } },
-      },
-      systemInstruction,
-      /** Emits serverContent.outputTranscription for model audio (examiner captions + evaluation refs). */
-      outputAudioTranscription: {},
-      // inputAudioTranscription omitted: inputTranscription / Web Speech already cover user text; avoids duplicate streams.
-      ...(!isGemini31LiveModel() ? { contextWindowCompression: contextWindowConfig } : {}),
-    };
-
-    // Do not set responseTimeout / turnDetectionTimeout on Live config — not in LiveConnectConfig;
-    // sending them causes WebSocket 1007 on stricter Live models. Use LIVE_API_CONFIG client-side only.
-
     void options;
 
-    return ai.live.connect({
-      model: GEMINI_LIVE_MODEL,
-      callbacks,
-      config,
-    });
+    const systemInstruction = makeExamInstructions(task, part, ocrFacts);
+
+    if (!getToken) throw new Error('getToken is required for connectLive (proxy mode)');
+
+    return connectLiveProxy(callbacks, systemInstruction, getToken);
   },
-
-  async generateScenario(section: TEFSection): Promise<string> {
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash-preview-09-2025",
-      contents: `Generate a TEF Canada ${section} task in JSON.`,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            title: { type: Type.STRING },
-            content: { type: Type.STRING },
-            questions: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  question: { type: Type.STRING },
-                  options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  correctAnswer: { type: Type.INTEGER }
-                }
-              }
-            }
-          }
-        }
-      }
-    });
-    return response.text;
-  },
-
-  async evaluateResponse(
-    section: TEFSection, 
-    prompt: string, 
-    userContent: string,
-    scenarioId?: number,
-    timeLimitSec?: number,
-    estimatedQuestionsCount?: number,
-    mode?: string,
-    taskPartA?: any,
-    taskPartB?: any,
-    eo2RemainingSeconds?: number,
-    fluencyAnalysis?: any
-  ): Promise<EvaluationResult & { _usageMetadata?: { promptTokenCount: number; candidatesTokenCount: number } }> {
-    const isFullExam = mode === 'full' && taskPartA && taskPartB;
-    const systemPrompt = buildRubricSystemPrompt(section, isFullExam, mode);
-    const userMessage = buildEvaluationUserMessage(
-      section,
-      scenarioId || 0,
-      timeLimitSec || 0,
-      prompt,
-      userContent,
-      estimatedQuestionsCount,
-      isFullExam,
-      taskPartA,
-      taskPartB,
-      eo2RemainingSeconds,
-      fluencyAnalysis,
-      mode
-    );
-
-    // Use gemini-2.5-flash for better quota availability (free tier friendly)
-    // Retry logic for rate limits
-    const maxRetries = 3;
-    let lastError: any = null;
-    
-    for (let attempt = 0; attempt < maxRetries; attempt++) {
-      try {
-        // Build dynamic criteria schema based on section type
-        const criteriaProperties: any = {
-          taskFulfillment: { 
-            type: Type.OBJECT,
-            properties: {
-              score: { type: Type.NUMBER },
-              comment: { type: Type.STRING }
-            },
-            required: ["score", "comment"]
-          },
-          coherence: { 
-            type: Type.OBJECT,
-            properties: {
-              score: { type: Type.NUMBER },
-              comment: { type: Type.STRING }
-            },
-            required: ["score", "comment"]
-          },
-          lexicalRange: { 
-            type: Type.OBJECT,
-            properties: {
-              score: { type: Type.NUMBER },
-              comment: { type: Type.STRING }
-            },
-            required: ["score", "comment"]
-          },
-          grammarControl: { 
-            type: Type.OBJECT,
-            properties: {
-              score: { type: Type.NUMBER },
-              comment: { type: Type.STRING }
-            },
-            required: ["score", "comment"]
-          }
-        };
-
-        // Add section-specific criteria
-        const criteriaRequired = ["taskFulfillment", "coherence", "lexicalRange", "grammarControl"];
-        if (section === 'OralExpression') {
-          criteriaProperties.fluency = {
-            type: Type.OBJECT,
-            properties: {
-              score: { type: Type.NUMBER },
-              comment: { type: Type.STRING }
-            },
-            required: ["score", "comment"]
-          };
-          criteriaProperties.interaction = {
-            type: Type.OBJECT,
-            properties: {
-              score: { type: Type.NUMBER },
-              comment: { type: Type.STRING }
-            },
-            required: ["score", "comment"]
-          };
-          criteriaRequired.push("fluency", "interaction");
-        } else if (section === 'WrittenExpression') {
-          criteriaProperties.clarityDevelopment = {
-            type: Type.OBJECT,
-            properties: {
-              score: { type: Type.NUMBER },
-              comment: { type: Type.STRING }
-            },
-            required: ["score", "comment"]
-          };
-          criteriaProperties.argumentationQuality = {
-            type: Type.OBJECT,
-            properties: {
-              score: { type: Type.NUMBER },
-              comment: { type: Type.STRING }
-            },
-            required: ["score", "comment"]
-          };
-          criteriaRequired.push("clarityDevelopment", "argumentationQuality");
-        }
-
-        // Use low temperature only for WrittenExpression to ensure consistent evaluations
-        // OralExpression keeps default temperature for more natural variation
-        const config: any = {
-          responseMimeType: "application/json",
-          responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            score: { type: Type.NUMBER },        // Overall TEF score (0-699)
-            clbLevel: { type: Type.STRING },     // Single CLB level (e.g., "CLB 7")
-            cecrLevel: { type: Type.STRING },    // Single CECR level (A1, A2, B1, B2, C1, or C2)
-            feedback: { type: Type.STRING },
-            strengths: { type: Type.ARRAY, items: { type: Type.STRING } },
-            weaknesses: { type: Type.ARRAY, items: { type: Type.STRING } },
-            grammarNotes: { type: Type.STRING },
-            vocabularyNotes: { type: Type.STRING },
-            overall_comment: { type: Type.STRING },
-            criteria: { 
-              type: Type.OBJECT,
-              properties: criteriaProperties,
-              required: criteriaRequired
-            },
-            top_improvements: { type: Type.ARRAY, items: { type: Type.STRING } },
-            upgraded_sentences: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  weak: { type: Type.STRING },
-                  better: { type: Type.STRING },
-                  why: { type: Type.STRING }
-                },
-                required: ["weak", "better", "why"]
-              }
-            },
-            model_answer: { type: Type.STRING },
-            // OralExpression EO2 specific - argument-by-argument breakdown
-            argument_breakdown: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  examiner_said:   { type: Type.STRING },
-                  candidate_said:  { type: Type.STRING },
-                  ideal_response:  { type: Type.STRING },
-                  quality:         { type: Type.STRING },
-                  feedback:        { type: Type.STRING }
-                },
-                required: ["examiner_said", "quality", "feedback"]
-              }
-            },
-            // OralExpression EO1 specific - AI-counted questions
-            actual_questions_count: { type: Type.NUMBER },
-            // WrittenExpression specific - AI-counted words
-            actual_word_count_sectionA: { type: Type.NUMBER },
-            actual_word_count_sectionB: { type: Type.NUMBER },
-            // Written Expression specific fields (optional)
-            model_answer_sectionA: { type: Type.STRING },
-            model_answer_sectionB: { type: Type.STRING },
-            corrections_sectionA: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  weak: { type: Type.STRING },
-                  better: { type: Type.STRING },
-                  why: { type: Type.STRING }
-                },
-                required: ["weak", "better", "why"]
-              }
-            },
-            corrections_sectionB: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  weak: { type: Type.STRING },
-                  better: { type: Type.STRING },
-                  why: { type: Type.STRING }
-                },
-                required: ["weak", "better", "why"]
-              }
-            }
-            // REMOVED: overall_band_estimate, cecr_level, clb_equivalence, approximate_tef_band
-          },
-          required: [
-            "score", 
-            "clbLevel",
-            "cecrLevel",
-            "feedback", 
-            "strengths", 
-            "weaknesses", 
-            "grammarNotes", 
-            "vocabularyNotes",
-            "overall_comment",
-            "criteria",
-            "top_improvements",
-            "upgraded_sentences",
-            "model_answer"
-          ]
-        }
-      };
-
-        // Add low temperature only for WrittenExpression to ensure consistent evaluations
-        // OralExpression keeps default temperature for more natural variation
-        if (section === 'WrittenExpression') {
-          config.temperature = 0.1;
-        }
-
-        const response = await ai.models.generateContent({
-          model: "gemini-2.5-flash",
-          contents: [
-            { parts: [{ text: systemPrompt }] },
-            { parts: [{ text: userMessage }] }
-          ],
-          config
-        });
-    // Parse and normalize the result to ensure all fields are present
-    const rawResult = JSON.parse(response.text);
-    const normalized = normalizeEvaluationResult(rawResult, section, mode, taskPartA, taskPartB);
-    // Attach usage metadata for cost tracking (stripped before saving evaluation)
-    const usage = (response as any).usageMetadata;
-    if (usage) {
-      (normalized as any)._usageMetadata = {
-        promptTokenCount: usage.promptTokenCount ?? 0,
-        candidatesTokenCount: usage.candidatesTokenCount ?? 0,
-      };
-    }
-    return normalized;
-      } catch (error: any) {
-        lastError = error;
-        // Check if it's a rate limit error (429)
-        if (error?.error?.code === 429 || error?.status === 'RESOURCE_EXHAUSTED') {
-          const retryDelay = error?.error?.details?.find((d: any) => d['@type'] === 'type.googleapis.com/google.rpc.RetryInfo')?.retryDelay;
-          const delayMs = retryDelay ? parseInt(retryDelay.replace('s', '')) * 1000 : (attempt + 1) * 2000; // Default: 2s, 4s, 6s
-          
-          if (attempt < maxRetries - 1) {
-            console.log(`Rate limit hit, retrying in ${delayMs}ms... (attempt ${attempt + 1}/${maxRetries})`);
-            await new Promise(resolve => setTimeout(resolve, delayMs));
-            continue;
-          }
-        }
-        // If not a rate limit error or out of retries, throw
-        throw error;
-      }
-    }
-    
-    // If we exhausted all retries, throw the last error
-    throw lastError;
-  }
 };

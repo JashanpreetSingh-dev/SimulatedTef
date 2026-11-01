@@ -1044,7 +1044,7 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
         // Optional: Configure response timeouts
         // responseTimeout: 30000, // 30 seconds - uncomment to customize
         // turnDetectionTimeout: 800, // 800ms - uncomment to customize (default from LIVE_API_CONFIG)
-      });
+      }, getToken);
 
       clearTimeout(connectionTimeout);
       sessionRef.current = await sessionPromise;
@@ -1255,7 +1255,7 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
         if (wavBlob && wavBlob.size > 0) {
           try {
             console.log('🎤 Transcribing recording for evaluation (recheck-quality path)...');
-            const tx = await geminiService.transcribeAudio(wavBlob);
+            const tx = await geminiService.transcribeAudio(wavBlob, getToken);
             const t = (tx.transcript || '').trim();
             if (t) {
               evalTranscript = t;

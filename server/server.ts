@@ -227,6 +227,10 @@ const server = app.listen(PORT, HOST, () => {
   console.log(`Health check available at http://${HOST}:${PORT}/api/health`);
 });
 
+// Gemini Live WebSocket proxy — must attach after server.listen()
+import { attachGeminiLiveProxy } from './routes/geminiLiveProxy';
+attachGeminiLiveProxy(server);
+
 /** Run graceful shutdown once (SIGINT and SIGTERM can both fire). */
 async function gracefulShutdown(signal: string): Promise<void> {
   if ((gracefulShutdown as any).running) return;

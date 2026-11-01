@@ -18,6 +18,7 @@ import adminRouter from './admin';
 import ownerRouter from './owner';
 import subscriptionsRouter from './subscriptions';
 import revisionRouter from './revision';
+import transcribeRouter from './transcribe';
 // Note: stripeWebhooksRouter is mounted directly in server.ts with raw body parser
 
 const router = Router();
@@ -38,6 +39,7 @@ router.use('/admin', adminRouter);
 router.use('/owner', ownerRouter);
 router.use('/subscriptions', subscriptionsRouter);
 router.use('/revision', revisionRouter);
+router.use('/transcribe', transcribeRouter);
 // Note: stripe-webhooks is mounted directly in server.ts with raw body parser
 
 export default router;

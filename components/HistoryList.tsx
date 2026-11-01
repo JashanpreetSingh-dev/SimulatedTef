@@ -229,7 +229,7 @@ export const HistoryList: React.FC<HistoryListProps> = ({ module }) => {
             
             if (audioBlob) {
               // Re-transcribe the audio file
-              const transcriptionResult = await geminiService.transcribeAudio(audioBlob);
+              const transcriptionResult = await geminiService.transcribeAudio(audioBlob, getToken);
               transcript = transcriptionResult.transcript || '';
               fluencyAnalysis = transcriptionResult.fluency_analysis || null;
               console.log('✅ Audio re-transcribed successfully:', transcript.substring(0, 100) + (transcript.length > 100 ? '...' : ''));

@@ -5,7 +5,7 @@
 import { Worker } from 'bullmq';
 import { connection, redis } from '../config/redis';
 import { EvaluationJobData, EvaluationJobResult } from '../jobs/jobTypes';
-import { geminiService } from '../../services/gemini';
+import { evaluateResponse } from '../services/geminiEvaluation';
 import { resultsService } from '../services/resultsService';
 import * as taskService from '../services/taskService';
 import { generateTaskId, TaskType } from '../../types/task';
@@ -232,7 +232,7 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
         await safeUpdateProgress(job, 40); // 40% - Starting evaluation
         await safePublish(channel, JSON.stringify({ status: 'active', progress: 40 }));
 
-        const result = await geminiService.evaluateResponse(
+        const result = await evaluateResponse(
           section,
           prompt,
           transcript,
