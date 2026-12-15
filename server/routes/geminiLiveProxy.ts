@@ -28,8 +28,13 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { IncomingMessage, Server } from 'http';
 import { verifyToken } from '@clerk/backend';
 import { GoogleGenAI, Modality } from '@google/genai';
+import { recordAiUsageDirect } from '../services/aiUsageEventService';
 
-const GEMINI_LIVE_MODEL = 'gemini-3.1-flash-live-preview';
+const GEMINI_LIVE_MODEL = 'gemini-3.8-live';
+
+// Gemini 3.8 Live pricing: $3/M input, $12/M output (verify at ai.google.dev/gemini-api/docs/pricing)
+const LIVE_INPUT_PER_TOKEN = 0.000003;
+const LIVE_OUTPUT_PER_TOKEN = 0.000012;
 
 function send(ws: WebSocket, msg: object) {
   if (ws.readyState === WebSocket.OPEN) {
@@ -46,9 +51,11 @@ async function handleConnection(clientWs: WebSocket, req: IncomingMessage) {
     return;
   }
 
+  let userId: string | null = null;
   try {
     const claims = await verifyToken(token, { secretKey: process.env.CLERK_SECRET_KEY! });
     if (!claims?.sub) throw new Error('No user ID');
+    userId = claims.sub as string;
   } catch {
     clientWs.close(4001, 'Invalid auth token');
     return;
@@ -124,6 +131,18 @@ async function handleConnection(clientWs: WebSocket, req: IncomingMessage) {
                 || message.serverContent?.usageMetadata;
               if (usage) {
                 send(clientWs, { type: 'usageMetadata', ...usage });
+                const promptTokens = usage.promptTokenCount ?? 0;
+                const completionTokens = usage.candidatesTokenCount ?? 0;
+                const costUsd = promptTokens * LIVE_INPUT_PER_TOKEN
+                              + completionTokens * LIVE_OUTPUT_PER_TOKEN;
+                void recordAiUsageDirect({
+                  source: 'oralLive',
+                  model: GEMINI_LIVE_MODEL,
+                  promptTokens,
+                  completionTokens,
+                  costUsd,
+                  userId,
+                });
               }
             },
 

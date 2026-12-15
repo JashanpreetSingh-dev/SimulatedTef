@@ -13,6 +13,9 @@ import { GoogleGenAI, Type } from '@google/genai';
 import { TEFSection, EvaluationResult } from '../../types';
 import { buildRubricSystemPrompt, buildEvaluationUserMessage } from '../../services/prompts/evaluation';
 import { normalizeEvaluationResult } from '../../services/gemini';
+import { recordAiUsageFromGeminiResponse } from './aiUsageEventService';
+
+const MODEL = 'gemini-3.8-flash';
 
 let aiClient: GoogleGenAI | null = null;
 function getAI(): GoogleGenAI {
@@ -194,12 +197,18 @@ export async function evaluateResponse(
       }
 
       const response = await getAI().models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: MODEL,
         contents: [
           { parts: [{ text: systemPrompt }] },
           { parts: [{ text: userMessage }] },
         ],
         config,
+      });
+
+      void recordAiUsageFromGeminiResponse({
+        source: 'evaluation',
+        model: MODEL,
+        response,
       });
 
       const rawResult = JSON.parse(response.text ?? '{}');

@@ -10,6 +10,9 @@ import { Router } from 'express';
 import multer from 'multer';
 import { requireAuth } from '../middleware/auth';
 import { GoogleGenAI, Type } from '@google/genai';
+import { recordAiUsageFromGeminiResponse } from '../services/aiUsageEventService';
+
+const MODEL = 'gemini-3.8-flash';
 
 const router = Router();
 
@@ -47,6 +50,7 @@ const PROMPT = [
   "- Do NOT invent, extend, or continue the conversation beyond what is heard.",
   "- Do NOT repeat the same question or sentence many times unless the AUDIO itself clearly repeats it.",
   "- The \"Examiner:\" lines must reflect ONLY what the examiner voice says in the audio, nothing more.",
+  "- CRITICAL — NO TRAILING REPETITION: The last 1–4 lines of the transcript must NOT be a repeat of any earlier lines. End the transcript exactly where the audio ends. Do not loop back or echo the final exchange.",
   "",
   "5) Do NOT add any explanations or commentary in the transcript—only the labeled dialogue text.",
   "",
@@ -84,6 +88,24 @@ const RESPONSE_SCHEMA = {
   },
 };
 
+/**
+ * Gemini diarization sometimes echoes the final exchange at the end of the transcript.
+ * This strips any trailing block of lines that is an exact duplicate of the block before it.
+ */
+function deduplicateTrailingLines(transcript: string): string {
+  const lines = transcript.split('\n').map(l => l.trim()).filter(Boolean);
+  for (let blockSize = 1; blockSize <= Math.floor(lines.length / 2); blockSize++) {
+    const tail = lines.slice(-blockSize);
+    const preceding = lines.slice(-blockSize * 2, -blockSize);
+    if (preceding.length !== blockSize) break;
+    const normalize = (s: string) => s.replace(/^(User|Examiner):\s*/i, '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (tail.every((line, i) => normalize(line) === normalize(preceding[i]))) {
+      return lines.slice(0, -blockSize).join('\n');
+    }
+  }
+  return lines.join('\n');
+}
+
 router.post('/', requireAuth, upload.single('audio'), async (req, res) => {
   try {
     if (!req.file) {
@@ -96,7 +118,7 @@ router.post('/', requireAuth, upload.single('audio'), async (req, res) => {
     const base64 = req.file.buffer.toString('base64');
 
     const response = await getAI().models.generateContent({
-      model: 'gemini-2.5-flash',
+      model: MODEL,
       contents: [{
         parts: [
           { inlineData: { mimeType, data: base64 } },
@@ -109,6 +131,13 @@ router.post('/', requireAuth, upload.single('audio'), async (req, res) => {
       },
     });
 
+    void recordAiUsageFromGeminiResponse({
+      source: 'transcribe',
+      model: MODEL,
+      response,
+      userId: req.userId,
+    });
+
     let parsed: any = {};
     try {
       parsed = response.text ? JSON.parse(response.text) : {};
@@ -116,8 +145,9 @@ router.post('/', requireAuth, upload.single('audio'), async (req, res) => {
       return res.json({ transcript: (response.text || '').trim() });
     }
 
+    const rawTranscript = (parsed?.transcript ?? '').toString().trim();
     return res.json({
-      transcript: (parsed?.transcript ?? '').toString().trim(),
+      transcript: deduplicateTrailingLines(rawTranscript),
       fluency_analysis: parsed?.fluency_analysis && typeof parsed.fluency_analysis === 'object'
         ? parsed.fluency_analysis
         : undefined,
