@@ -9,12 +9,14 @@ import {
   fetchSessionHealth,
   fetchRecentSessions,
   fetchUserCosts,
+  fetchGeminiUsage,
   type OwnerStats,
   type ActivityChart,
   type CostBreakdown,
   type SessionHealth,
   type RecentSession,
   type UserCost,
+  type GeminiUsage,
 } from '../services/ownerApi';
 import {
   LineChart,
@@ -400,6 +402,166 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
+function GeminiUsagePanel({ data }: { data: GeminiUsage | null }) {
+  if (!data) {
+    return (
+      <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-8">
+        <p className="text-sm text-slate-400 dark:text-slate-500">Loading Gemini usage…</p>
+      </div>
+    );
+  }
+
+  const estimated = data.estimated;
+  const gcp = data.gcpBilling;
+  const suspiciousCount = data.suspicious.count;
+
+  const fmtUsd = (n: number) => `$${n.toFixed(4)}`;
+  const fmtInt = (n: number) => n.toLocaleString();
+
+  return (
+    <div className="space-y-6">
+      {/* Alert banner if suspicious events detected */}
+      {suspiciousCount > 0 && (
+        <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl p-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-full bg-red-100 dark:bg-red-900 flex items-center justify-center shrink-0">
+              <span className="text-red-600 dark:text-red-300 text-xl font-bold">!</span>
+            </div>
+            <div className="flex-1">
+              <h3 className="font-bold text-red-800 dark:text-red-200">
+                {suspiciousCount} suspicious Gemini call{suspiciousCount === 1 ? '' : 's'} detected
+              </h3>
+              <p className="text-sm text-red-700 dark:text-red-300 mt-1">
+                These are calls to models that aren't on our whitelist. If you didn't add a new model recently, the API key may be compromised.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Spend summary cards: our estimate vs GCP actual */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-5">
+          <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide">Our estimate (from logs)</h3>
+          <div className="mt-3 flex items-baseline gap-6">
+            <div>
+              <div className="text-xs text-slate-400 dark:text-slate-500">Today</div>
+              <div className="text-2xl font-bold text-slate-800 dark:text-slate-100">{fmtUsd(estimated.todayUsd)}</div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-400 dark:text-slate-500">Month to date</div>
+              <div className="text-2xl font-bold text-slate-800 dark:text-slate-100">{fmtUsd(estimated.mtdUsd)}</div>
+            </div>
+          </div>
+          <p className="text-xs text-slate-400 dark:text-slate-500 mt-3">
+            Sum of all Gemini calls our server made, priced at Google&apos;s published rates.
+          </p>
+        </div>
+
+        <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-5">
+          <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide">Google Cloud actual</h3>
+          {gcp ? (
+            <div className="mt-3 flex items-baseline gap-6">
+              <div>
+                <div className="text-xs text-slate-400 dark:text-slate-500">Today</div>
+                <div className="text-2xl font-bold text-slate-800 dark:text-slate-100">{fmtUsd(gcp.todayUsd)}</div>
+              </div>
+              <div>
+                <div className="text-xs text-slate-400 dark:text-slate-500">Month to date</div>
+                <div className="text-2xl font-bold text-slate-800 dark:text-slate-100">{fmtUsd(gcp.mtdUsd)}</div>
+              </div>
+              <div>
+                <div className="text-xs text-slate-400 dark:text-slate-500">Projected month</div>
+                <div className="text-2xl font-bold text-slate-800 dark:text-slate-100">{fmtUsd(gcp.projectedMonthUsd)}</div>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="mt-3 text-sm text-slate-400 dark:text-slate-500">Not connected</div>
+              <p className="text-xs text-slate-400 dark:text-slate-500 mt-3">
+                Set up a GCP service account with billing.viewer to see the real bill. See docs/gcp-billing-setup.md.
+              </p>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* By-model table */}
+      <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
+        <div className="p-4 md:px-6 md:py-4 border-b border-slate-200 dark:border-slate-700">
+          <h2 className="text-sm font-bold text-slate-700 dark:text-slate-200">Spend by model (month to date)</h2>
+        </div>
+        {estimated.mtdByModel.length === 0 ? (
+          <p className="px-6 py-8 text-sm text-slate-400 dark:text-slate-500">No Gemini calls this month.</p>
+        ) : (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide border-b border-slate-200 dark:border-slate-700">
+                <th className="px-6 py-3">Model</th>
+                <th className="px-6 py-3 text-right">Calls</th>
+                <th className="px-6 py-3 text-right">Prompt tokens</th>
+                <th className="px-6 py-3 text-right">Output tokens</th>
+                <th className="px-6 py-3 text-right">Cost</th>
+              </tr>
+            </thead>
+            <tbody>
+              {estimated.mtdByModel.map((row) => (
+                <tr key={row.model} className="border-b border-slate-100 dark:border-slate-700">
+                  <td className="px-6 py-3 font-mono text-xs text-slate-700 dark:text-slate-300">{row.model}</td>
+                  <td className="px-6 py-3 text-right text-slate-700 dark:text-slate-300">{fmtInt(row.calls)}</td>
+                  <td className="px-6 py-3 text-right text-slate-700 dark:text-slate-300">{fmtInt(row.promptTokens)}</td>
+                  <td className="px-6 py-3 text-right text-slate-700 dark:text-slate-300">{fmtInt(row.completionTokens)}</td>
+                  <td className="px-6 py-3 text-right font-mono text-slate-700 dark:text-slate-300">{fmtUsd(row.costUsd)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {/* Suspicious events table */}
+      <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
+        <div className="p-4 md:px-6 md:py-4 border-b border-slate-200 dark:border-slate-700">
+          <h2 className="text-sm font-bold text-slate-700 dark:text-slate-200">Suspicious events (last 50)</h2>
+          <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
+            Calls to models not on the whitelist. Each triggers an email alert (1/hour per model).
+          </p>
+        </div>
+        {data.suspicious.events.length === 0 ? (
+          <p className="px-6 py-8 text-sm text-slate-400 dark:text-slate-500">No suspicious calls recorded. Good.</p>
+        ) : (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide border-b border-slate-200 dark:border-slate-700">
+                <th className="px-6 py-3">When</th>
+                <th className="px-6 py-3">Model</th>
+                <th className="px-6 py-3">Source</th>
+                <th className="px-6 py-3">User</th>
+                <th className="px-6 py-3 text-right">Cost</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.suspicious.events.map((e) => (
+                <tr key={e.id} className="border-b border-slate-100 dark:border-slate-700">
+                  <td className="px-6 py-3 text-xs text-slate-500 dark:text-slate-400">{new Date(e.createdAt).toLocaleString()}</td>
+                  <td className="px-6 py-3 font-mono text-xs text-red-600 dark:text-red-400">{e.model}</td>
+                  <td className="px-6 py-3 text-slate-700 dark:text-slate-300">{e.source}</td>
+                  <td className="px-6 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">{e.userId ?? '—'}</td>
+                  <td className="px-6 py-3 text-right font-mono text-slate-700 dark:text-slate-300">{fmtUsd(e.costUsd ?? 0)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <p className="text-xs text-slate-400 dark:text-slate-500 text-center">
+        Snapshot as of {new Date(data.asOf).toLocaleString()}
+      </p>
+    </div>
+  );
+}
+
 export function OwnerDashboard() {
   const { user } = useUser();
   const { getToken } = useAuth();
@@ -414,7 +576,8 @@ export function OwnerDashboard() {
   const [userCosts, setUserCosts]   = useState<UserCost[]>([]);
   const [loading, setLoading]       = useState(true);
   const [error, setError]           = useState<string | null>(null);
-  const [pageTab, setPageTab]       = useState<'overview' | 'sessions' | 'users'>('overview');
+  const [pageTab, setPageTab]       = useState<'overview' | 'sessions' | 'users' | 'gemini'>('overview');
+  const [geminiUsage, setGeminiUsage] = useState<GeminiUsage | null>(null);
   const [sessionTab, setSessionTab] = useState<'overview' | 'tokens'>('overview');
   const [userSort, setUserSort]     = useState<{ key: keyof UserCost; dir: 'asc' | 'desc' }>({ key: 'totalCost', dir: 'desc' });
   const [selectedUser, setSelectedUser] = useState<UserCost | null>(null);
@@ -443,6 +606,15 @@ export function OwnerDashboard() {
   }, [dateRange, getToken]);
 
   useEffect(() => { if (isOwner) load(); }, [isOwner, load]);
+
+  // Load Gemini usage data when the user opens that tab; refresh on tab clicks.
+  useEffect(() => {
+    if (!isOwner || pageTab !== 'gemini') return;
+    const gt = async () => getToken();
+    fetchGeminiUsage(gt)
+      .then(setGeminiUsage)
+      .catch((err) => console.error('[gemini-usage] load failed:', err));
+  }, [isOwner, pageTab, getToken]);
 
   if (!isOwner) return <Navigate to="/dashboard" replace />;
 
@@ -550,7 +722,7 @@ export function OwnerDashboard() {
           <div className="flex items-center justify-between sm:justify-start gap-3">
             <h1 className="text-lg sm:text-xl md:text-2xl font-bold text-slate-800 dark:text-slate-100 shrink-0">Owner Dashboard</h1>
             <div className="flex gap-0.5 sm:gap-1 bg-slate-100 dark:bg-slate-800 rounded-lg p-1">
-              {(['overview', 'sessions', 'users'] as const).map(tab => (
+              {(['overview', 'sessions', 'users', 'gemini'] as const).map(tab => (
                 <button key={tab} onClick={() => setPageTab(tab)}
                   className={`px-2 sm:px-3 py-1 text-xs font-bold rounded capitalize transition-colors ${
                     pageTab === tab
@@ -972,6 +1144,11 @@ export function OwnerDashboard() {
                   )}
                 </div>
               </div>
+            )}
+
+            {/* ══ GEMINI TAB ══ */}
+            {pageTab === 'gemini' && (
+              <GeminiUsagePanel data={geminiUsage} />
             )}
           </>
         )}

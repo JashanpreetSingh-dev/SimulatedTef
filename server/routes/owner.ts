@@ -943,5 +943,107 @@ router.get(
   })
 );
 
+/**
+ * Gemini usage overview — our-side estimate of spend by model and the list of
+ * recent suspicious events (model not on whitelist). Powers the "Gemini usage"
+ * tab in the owner dashboard. Used to detect key compromise early.
+ */
+router.get(
+  '/gemini-usage',
+  requireAuth,
+  requireOwner,
+  asyncHandler(async (_req: Request, res: Response) => {
+    const db = await connectDB();
+
+    const now = new Date();
+    const todayStart = new Date(now);
+    todayStart.setUTCHours(0, 0, 0, 0);
+    const mtdStart = new Date(now.getUTCFullYear(), now.getUTCMonth(), 1);
+
+    const todayIso = todayStart.toISOString();
+    const mtdIso = mtdStart.toISOString();
+
+    const [todayAgg, mtdAgg, byModelMtd, recentSuspicious] = await Promise.all([
+      db
+        .collection('aiUsageEvents')
+        .aggregate([
+          { $match: { createdAt: { $gte: todayIso } } },
+          { $group: { _id: '$source', costUsd: { $sum: '$costUsd' }, calls: { $sum: 1 } } },
+        ])
+        .toArray(),
+      db
+        .collection('aiUsageEvents')
+        .aggregate([
+          { $match: { createdAt: { $gte: mtdIso } } },
+          { $group: { _id: '$source', costUsd: { $sum: '$costUsd' }, calls: { $sum: 1 } } },
+        ])
+        .toArray(),
+      db
+        .collection('aiUsageEvents')
+        .aggregate([
+          { $match: { createdAt: { $gte: mtdIso } } },
+          {
+            $group: {
+              _id: '$model',
+              costUsd: { $sum: '$costUsd' },
+              calls: { $sum: 1 },
+              promptTokens: { $sum: '$promptTokens' },
+              completionTokens: { $sum: '$completionTokens' },
+            },
+          },
+          { $sort: { costUsd: -1 } },
+        ])
+        .toArray(),
+      db
+        .collection('aiUsageEvents')
+        .find({ suspicious: true })
+        .sort({ createdAt: -1 })
+        .limit(50)
+        .toArray(),
+    ]);
+
+    const toBySource = (rows: any[]) => {
+      const out: Record<string, { costUsd: number; calls: number }> = {};
+      for (const r of rows) out[r._id] = { costUsd: r.costUsd ?? 0, calls: r.calls ?? 0 };
+      return out;
+    };
+
+    const sumCost = (rows: any[]) => rows.reduce((a, r) => a + (r.costUsd ?? 0), 0);
+
+    res.json({
+      asOf: now.toISOString(),
+      estimated: {
+        todayUsd: Math.round(sumCost(todayAgg) * 10000) / 10000,
+        mtdUsd: Math.round(sumCost(mtdAgg) * 10000) / 10000,
+        todayBySource: toBySource(todayAgg),
+        mtdBySource: toBySource(mtdAgg),
+        mtdByModel: byModelMtd.map((r) => ({
+          model: r._id,
+          calls: r.calls,
+          costUsd: Math.round((r.costUsd ?? 0) * 10000) / 10000,
+          promptTokens: r.promptTokens ?? 0,
+          completionTokens: r.completionTokens ?? 0,
+        })),
+      },
+      suspicious: {
+        count: recentSuspicious.length,
+        events: recentSuspicious.map((e: any) => ({
+          id: e._id?.toString(),
+          createdAt: e.createdAt,
+          model: e.model,
+          source: e.source,
+          userId: e.userId,
+          costUsd: e.costUsd,
+          promptTokens: e.promptTokens,
+          completionTokens: e.completionTokens,
+        })),
+      },
+      // Placeholder — real numbers come from GCP Cloud Billing API once a
+      // service account is configured. Owner-side will show "—" until wired.
+      gcpBilling: null as null | { todayUsd: number; mtdUsd: number; projectedMonthUsd: number },
+    });
+  })
+);
+
 export default router;
 

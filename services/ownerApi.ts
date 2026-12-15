@@ -201,3 +201,40 @@ export async function fetchRecentSessions(
     getToken,
   });
 }
+
+export interface GeminiUsage {
+  asOf: string;
+  estimated: {
+    todayUsd: number;
+    mtdUsd: number;
+    todayBySource: Record<string, { costUsd: number; calls: number }>;
+    mtdBySource: Record<string, { costUsd: number; calls: number }>;
+    mtdByModel: Array<{
+      model: string;
+      calls: number;
+      costUsd: number;
+      promptTokens: number;
+      completionTokens: number;
+    }>;
+  };
+  suspicious: {
+    count: number;
+    events: Array<{
+      id: string;
+      createdAt: string;
+      model: string;
+      source: string;
+      userId: string | null;
+      costUsd: number;
+      promptTokens: number;
+      completionTokens: number;
+    }>;
+  };
+  gcpBilling: null | { todayUsd: number; mtdUsd: number; projectedMonthUsd: number };
+}
+
+export async function fetchGeminiUsage(
+  getToken: () => Promise<string | null>
+): Promise<GeminiUsage> {
+  return authenticatedFetchJSON<GeminiUsage>(`${API_BASE}/gemini-usage`, { getToken });
+}
