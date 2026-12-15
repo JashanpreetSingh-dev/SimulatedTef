@@ -25,14 +25,15 @@ export type AiUsageSource =
  * Keep this in sync with every `new GoogleGenAI({...})` call site.
  */
 export const ALLOWED_MODELS: ReadonlySet<string> = new Set([
-  // Text / evaluation
+  // Text / evaluation (3.8-flash is current; 2.5 kept for legacy event records)
   'gemini-2.5-flash',
   'gemini-2.5-flash-preview-09-2025',
+  'gemini-3.8-flash',
   // Live audio
   'gemini-3.1-flash-live-preview',
+  'gemini-3.8-live',
   // CLI-only, image generation for listening section composites
   'gemini-2.5-flash-image',
-  'gemini-3.8-flash', // CLI scene description generator
 ]);
 
 /** Gemini 2.5 Flash text pricing */
