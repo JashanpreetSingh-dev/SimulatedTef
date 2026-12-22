@@ -6,19 +6,19 @@
 import { UnrecoverableError } from 'bullmq';
 import { EvaluationJobData } from '../jobs/jobTypes';
 import { countQuestionMarkers } from '../../services/oralEvaluationContract';
-import { recordingsService } from './recordingsService';
-import { s3Service } from './s3Service';
 import { transcribeRecording } from './transcriptionService';
 
 export interface ResolvedOralTranscript {
   transcript: string;
   fluencyAnalysis?: any;
   questionCount?: number;
+  /** False when this is the live-session fallback. */
+  fromRecording: boolean;
 }
 
 type OralAudioJob = Pick<
   EvaluationJobData,
-  'audioBlob' | 'recordingId' | 'userId' | 'liveTranscript' | 'fluencyAnalysis'
+  'audioBlob' | 'recordingUrl' | 'userId' | 'liveTranscript' | 'fluencyAnalysis'
 >;
 
 async function loadAudio(job: OralAudioJob): Promise<{ audio: Buffer; mimeType: string }> {
@@ -29,9 +29,13 @@ async function loadAudio(job: OralAudioJob): Promise<{ audio: Buffer; mimeType: 
       mimeType: (data && header.match(/^data:([^;,]+)/)?.[1]) || 'audio/wav',
     };
   }
-  const recording = await recordingsService.findById(job.recordingId || '', job.userId);
-  if (!recording) throw new Error(`Recording not found: ${job.recordingId}`);
-  return { audio: await s3Service.downloadFile(recording.s3Key), mimeType: recording.contentType };
+  if (!job.recordingUrl) throw new Error('No recording to transcribe');
+  const response = await fetch(job.recordingUrl, { signal: AbortSignal.timeout(60_000) });
+  if (!response.ok) throw new Error(`Recording download failed (${response.status})`);
+  return {
+    audio: Buffer.from(await response.arrayBuffer()),
+    mimeType: response.headers.get('content-type') || 'audio/wav',
+  };
 }
 
 export async function resolveOralTranscript(job: OralAudioJob): Promise<ResolvedOralTranscript> {
@@ -51,7 +55,8 @@ export async function resolveOralTranscript(job: OralAudioJob): Promise<Resolved
     console.error('Recording transcription failed:', err);
   }
 
-  if (!transcript) {
+  const fromRecording = Boolean(transcript);
+  if (!fromRecording) {
     transcript = job.liveTranscript?.trim() || '';
     // Fluency metrics only make sense alongside the transcript they came from.
     fluencyAnalysis = undefined;
@@ -61,5 +66,5 @@ export async function resolveOralTranscript(job: OralAudioJob): Promise<Resolved
     throw failure ?? new UnrecoverableError("Aucune parole détectée dans l'enregistrement.");
   }
 
-  return { transcript, fluencyAnalysis, questionCount: countQuestionMarkers(transcript) };
+  return { transcript, fluencyAnalysis, questionCount: countQuestionMarkers(transcript), fromRecording };
 }

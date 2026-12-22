@@ -6,7 +6,6 @@ import { Worker } from 'bullmq';
 import { connection, redis } from '../config/redis';
 import { EvaluationJobData, EvaluationJobResult } from '../jobs/jobTypes';
 import { evaluateResponse } from '../services/geminiEvaluation';
-import { isS3Configured } from '../services/s3Service';
 import { resultsService } from '../services/resultsService';
 import { resolveOralTranscript } from '../services/oralTranscriptService';
 import * as taskService from '../services/taskService';
@@ -71,10 +70,6 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
     return worker;
   }
 
-  if (!isS3Configured()) {
-    console.error('Evaluation worker: S3 is not configured (AWS_*), so speaking evaluations will fail');
-  }
-
   worker = new Worker<EvaluationJobData, EvaluationJobResult>(
     'evaluation',
     async (job) => {
@@ -83,6 +78,7 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
         prompt,
         transcript: providedTranscript,
         audioBlob,
+        recordingUrl,
         scenarioId,
         timeLimitSec,
         questionCount: providedQuestionCount,
@@ -118,7 +114,7 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
         let questionCount = providedQuestionCount;
 
         const needsAudioTranscribe =
-          section === 'OralExpression' && !transcript && Boolean(audioBlob || recordingId);
+          section === 'OralExpression' && !transcript && Boolean(audioBlob || recordingUrl);
 
         if (section === 'OralExpression' && transcript && !needsAudioTranscribe) {
           await safeUpdateProgress(job, 28);
@@ -132,17 +128,21 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
           await safeUpdateProgress(job, 15); // 15% - Transcribing
           await safePublish(channel, JSON.stringify({ status: 'active', progress: 15 }));
 
-          ({ transcript, fluencyAnalysis, questionCount } = await resolveOralTranscript(job.data));
+          const resolved = await resolveOralTranscript(job.data);
+          ({ transcript, fluencyAnalysis, questionCount } = resolved);
 
-          // Keep the transcript on the job so a retry after a grading failure doesn't transcribe again
-          await job
-            .updateData({ ...job.data, transcript, fluencyAnalysis, questionCount, audioBlob: undefined })
-            .catch((err) => console.warn(`Could not store transcript on job ${job.id}:`, err.message));
+          // Keep the transcript on the job so a retry after a grading failure doesn't transcribe again.
+          // Not for the live fallback: a retry should get another chance at the recording.
+          if (resolved.fromRecording) {
+            await job
+              .updateData({ ...job.data, transcript, fluencyAnalysis, questionCount, audioBlob: undefined })
+              .catch((err) => console.warn(`Could not store transcript on job ${job.id}:`, err.message));
+          }
 
           await safeUpdateProgress(job, 30); // 30% - Transcription complete
           await safePublish(channel, JSON.stringify({ status: 'active', progress: 30 }));
         } else if (!transcript) {
-          throw new Error('Either transcript, audioBlob or recordingId must be provided');
+          throw new Error('Either transcript, audioBlob or recordingUrl must be provided');
         }
 
         // Call Gemini API for evaluation (this is the slow part)

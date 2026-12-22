@@ -13,6 +13,8 @@ export interface EvaluationJobData {
   transcript?: string;
   /** OralExpression: base64 audio when client transcript is insufficient (worker transcribes + fluency). */
   audioBlob?: string;
+  /** OralExpression: temporary download link for the recording, so the worker needs no S3 credentials. */
+  recordingUrl?: string;
   /** OralExpression: live-session transcript, graded only if the recording can't be transcribed. */
   liveTranscript?: string;
   scenarioId: number;

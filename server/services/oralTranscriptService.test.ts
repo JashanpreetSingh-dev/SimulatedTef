@@ -1,13 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { UnrecoverableError } from 'bullmq';
 
-const { findById, downloadFile, generateContent } = vi.hoisted(() => {
+const { fetchMock, generateContent } = vi.hoisted(() => {
   process.env.GEMINI_API_KEY = 'test-key';
-  return { findById: vi.fn(), downloadFile: vi.fn(), generateContent: vi.fn() };
+  return { fetchMock: vi.fn(), generateContent: vi.fn() };
 });
 
-vi.mock('./recordingsService', () => ({ recordingsService: { findById } }));
-vi.mock('./s3Service', () => ({ s3Service: { downloadFile } }));
+vi.stubGlobal('fetch', fetchMock);
 vi.mock('./aiUsageEventService', () => ({ recordAiUsageFromGeminiResponse: vi.fn() }));
 vi.mock('@google/genai', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@google/genai')>()),
@@ -19,7 +18,7 @@ vi.mock('@google/genai', async (importOriginal) => ({
 import { resolveOralTranscript } from './oralTranscriptService';
 
 const fluency = { hesitation_rate: 'low' };
-const job = { recordingId: 'rec1', userId: 'u1', liveTranscript: 'User: Combien ?' };
+const job = { recordingUrl: 'https://s3.test/rec1', userId: 'u1', liveTranscript: 'User: Combien ?' };
 const reply = (transcript: string) => ({
   text: JSON.stringify({ transcript, fluency_analysis: fluency }),
 });
@@ -27,8 +26,9 @@ const reply = (transcript: string) => ({
 beforeEach(() => {
   vi.resetAllMocks();
   vi.spyOn(console, 'error').mockImplementation(() => {});
-  findById.mockResolvedValue({ s3Key: 'k', contentType: 'audio/webm;codecs=opus' });
-  downloadFile.mockResolvedValue(Buffer.from('audio'));
+  fetchMock.mockImplementation(
+    async () => new Response('audio', { headers: { 'content-type': 'audio/webm;codecs=opus' } })
+  );
 });
 
 describe('resolveOralTranscript', () => {
@@ -39,8 +39,9 @@ describe('resolveOralTranscript', () => {
       transcript: 'User: Quel est le prix ?\nExaminer: Pourquoi ?',
       fluencyAnalysis: fluency,
       questionCount: 2, // "Quel" + "?", candidate lines only
+      fromRecording: true,
     });
-    expect(findById).toHaveBeenCalledWith('rec1', 'u1');
+    expect(fetchMock.mock.calls[0][0]).toBe('https://s3.test/rec1');
     expect(generateContent.mock.calls[0][0].contents[0].parts[0].inlineData).toEqual({
       mimeType: 'audio/webm',
       data: Buffer.from('audio').toString('base64'),
@@ -56,12 +57,13 @@ describe('resolveOralTranscript', () => {
       transcript: 'User: Combien ?',
       fluencyAnalysis: undefined,
       questionCount: 2,
+      fromRecording: false,
     });
   });
 
   it('fails instead of grading on the live transcript when the recording cannot be loaded', async () => {
-    downloadFile.mockRejectedValue(new Error('S3 down'));
-    await expect(resolveOralTranscript(job)).rejects.toThrow('S3 down');
+    fetchMock.mockResolvedValue(new Response('denied', { status: 403 }));
+    await expect(resolveOralTranscript(job)).rejects.toThrow('403');
   });
 
   it('limits how long a transcription call can hang', async () => {
