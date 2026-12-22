@@ -39,8 +39,10 @@ export async function resolveOralTranscript(job: OralAudioJob): Promise<Resolved
   let fluencyAnalysis: any;
   let failure: unknown;
 
+  // Not caught: grading on the rougher live transcript would hide a storage problem
+  const { audio, mimeType } = await loadAudio(job);
+
   try {
-    const { audio, mimeType } = await loadAudio(job);
     const result = await transcribeRecording(audio, mimeType, job.userId);
     transcript = result.transcript.trim();
     fluencyAnalysis = result.fluency_analysis ?? job.fluencyAnalysis;
@@ -56,7 +58,7 @@ export async function resolveOralTranscript(job: OralAudioJob): Promise<Resolved
   }
   if (!transcript) {
     // A failed call may succeed on retry; a silent recording never will.
-    throw failure ?? new UnrecoverableError('No speech found in the recording');
+    throw failure ?? new UnrecoverableError("Aucune parole détectée dans l'enregistrement.");
   }
 
   return { transcript, fluencyAnalysis, questionCount: countQuestionMarkers(transcript) };

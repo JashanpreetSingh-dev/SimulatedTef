@@ -25,7 +25,10 @@ vi.mock('../services/transcriptionService', () => ({ transcribeRecording }));
 vi.mock('../services/recordingsService', () => ({
   recordingsService: { findById: async () => ({ s3Key: 'k', contentType: 'audio/webm' }) },
 }));
-vi.mock('../services/s3Service', () => ({ s3Service: { downloadFile: async () => Buffer.from('a') } }));
+vi.mock('../services/s3Service', () => ({
+  isS3Configured: () => true,
+  s3Service: { downloadFile: async () => Buffer.from('a') },
+}));
 vi.mock('../services/resultsService', () => ({
   resultsService: { create: async () => ({ _id: 'result1' }) },
 }));

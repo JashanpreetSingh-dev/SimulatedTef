@@ -9,6 +9,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 import { recordAiUsageFromGeminiResponse } from './aiUsageEventService';
 
 const MODEL = 'gemini-3.8-flash';
+const TIMEOUT_MS = 120_000;
 
 export interface TranscriptionResult {
   transcript: string;
@@ -120,6 +121,7 @@ export async function transcribeRecording(
     config: {
       responseMimeType: 'application/json',
       responseSchema: RESPONSE_SCHEMA,
+      httpOptions: { timeout: TIMEOUT_MS },
     },
   });
 

@@ -6,6 +6,7 @@ import { Worker } from 'bullmq';
 import { connection, redis } from '../config/redis';
 import { EvaluationJobData, EvaluationJobResult } from '../jobs/jobTypes';
 import { evaluateResponse } from '../services/geminiEvaluation';
+import { isS3Configured } from '../services/s3Service';
 import { resultsService } from '../services/resultsService';
 import { resolveOralTranscript } from '../services/oralTranscriptService';
 import * as taskService from '../services/taskService';
@@ -68,6 +69,10 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
   if (worker) {
     console.log('Worker already started');
     return worker;
+  }
+
+  if (!isS3Configured()) {
+    console.error('Evaluation worker: S3 is not configured (AWS_*), so speaking evaluations will fail');
   }
 
   worker = new Worker<EvaluationJobData, EvaluationJobResult>(

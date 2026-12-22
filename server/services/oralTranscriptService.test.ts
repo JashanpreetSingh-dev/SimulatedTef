@@ -50,7 +50,6 @@ describe('resolveOralTranscript', () => {
   it.each([
     ['transcription fails', () => generateContent.mockRejectedValue(new Error('503'))],
     ['transcription is empty', () => generateContent.mockResolvedValue(reply(''))],
-    ['the download fails', () => downloadFile.mockRejectedValue(new Error('S3'))],
   ])('falls back to the live transcript without fluency when %s', async (_name, arrange) => {
     arrange();
     expect(await resolveOralTranscript(job)).toEqual({
@@ -58,6 +57,17 @@ describe('resolveOralTranscript', () => {
       fluencyAnalysis: undefined,
       questionCount: 2,
     });
+  });
+
+  it('fails instead of grading on the live transcript when the recording cannot be loaded', async () => {
+    downloadFile.mockRejectedValue(new Error('S3 down'));
+    await expect(resolveOralTranscript(job)).rejects.toThrow('S3 down');
+  });
+
+  it('limits how long a transcription call can hang', async () => {
+    generateContent.mockResolvedValue(reply('User: Bonjour'));
+    await resolveOralTranscript(job);
+    expect(generateContent.mock.calls[0][0].config.httpOptions).toEqual({ timeout: 120_000 });
   });
 
   it('retries a failed call but not a silent recording when there is no live transcript', async () => {

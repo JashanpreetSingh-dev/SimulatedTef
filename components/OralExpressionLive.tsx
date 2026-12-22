@@ -1367,6 +1367,7 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
           onFinish(savedResult);
         } catch (pollError: any) {
           console.error('❌ Job polling error:', pollError);
+          alert(`Erreur d'évaluation: ${pollError.message || 'Échec de l\'évaluation'}`);
           // Update result with error state
           const errorResult: SavedResult = {
             ...placeholderResult,

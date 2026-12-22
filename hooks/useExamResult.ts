@@ -58,8 +58,9 @@ export const useExamResult = (options: UseExamResultOptions = {}) => {
     hookStopLoading(true);
 
     // Check if result indicates an error (has error message in feedback)
-    if (savedResult.feedback?.startsWith('Erreur:')) {
-      const error = new Error(savedResult.feedback);
+    const feedback = savedResult.evaluation?.feedback;
+    if (feedback?.startsWith('Erreur:')) {
+      const error = new Error(feedback);
       hookStopLoading(false, error);
       if (onError) {
         onError(error);
