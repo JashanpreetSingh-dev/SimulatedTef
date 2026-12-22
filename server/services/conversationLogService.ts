@@ -116,7 +116,7 @@ export const conversationLogService = {
         update.$inc['metrics.totalBilledTokens'] = usageMetadata.totalTokenCount;
       }
       // INCREMENT cost — Gemini API never returns a .cost field, compute from tokens.
-      // gemini-3.1-flash-live-preview with responseModalities: AUDIO
+      // gemini-3.8-live with responseModalities: AUDIO
       // Input: $3.00/1M audio tokens, Output: $12.00/1M audio tokens
       // promptTokenCount is billed per-turn (full context), candidatesTokenCount is new output only
       const inputCost = (usageMetadata.promptTokenCount || 0) * 0.000003;   // $3.00 / 1M audio in

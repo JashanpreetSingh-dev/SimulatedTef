@@ -28,13 +28,10 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { IncomingMessage, Server } from 'http';
 import { verifyToken } from '@clerk/backend';
 import { GoogleGenAI, Modality } from '@google/genai';
-import { recordAiUsageDirect } from '../services/aiUsageEventService';
+import { cleanMode, cleanSessionId, recordAiUsageDirect } from '../services/aiUsageEventService';
+import { billableOutputTokens, computeLiveCostUsd } from '../services/geminiPricing';
 
 const GEMINI_LIVE_MODEL = 'gemini-3.8-live';
-
-// Gemini 3.8 Live pricing: $3/M input, $12/M output (verify at ai.google.dev/gemini-api/docs/pricing)
-const LIVE_INPUT_PER_TOKEN = 0.000003;
-const LIVE_OUTPUT_PER_TOKEN = 0.000012;
 
 function send(ws: WebSocket, msg: object) {
   if (ws.readyState === WebSocket.OPEN) {
@@ -76,6 +73,13 @@ async function handleConnection(clientWs: WebSocket, req: IncomingMessage) {
 
       if (msg.type === 'init') {
         if (geminiSession) return; // already initialised
+
+        const usageContext = {
+          module: 'oralExpression' as const,
+          sessionId: cleanSessionId(msg.sessionId),
+          mode: cleanMode(msg.mode),
+          part: msg.part === 'B' ? ('B' as const) : ('A' as const),
+        };
 
         const config: any = {
           responseModalities: [Modality.AUDIO],
@@ -130,18 +134,18 @@ async function handleConnection(clientWs: WebSocket, req: IncomingMessage) {
                 || message.response?.usageMetadata
                 || message.serverContent?.usageMetadata;
               if (usage) {
-                send(clientWs, { type: 'usageMetadata', ...usage });
                 const promptTokens = usage.promptTokenCount ?? 0;
-                const completionTokens = usage.candidatesTokenCount ?? 0;
-                const costUsd = promptTokens * LIVE_INPUT_PER_TOKEN
-                              + completionTokens * LIVE_OUTPUT_PER_TOKEN;
+                const completionTokens = billableOutputTokens(usage);
+                // The client logs cost from candidatesTokenCount, which the Live API doesn't send.
+                send(clientWs, { type: 'usageMetadata', ...usage, candidatesTokenCount: completionTokens });
                 void recordAiUsageDirect({
                   source: 'oralLive',
                   model: GEMINI_LIVE_MODEL,
                   promptTokens,
                   completionTokens,
-                  costUsd,
+                  costUsd: computeLiveCostUsd(usage),
                   userId,
+                  ...usageContext,
                 });
               }
             },

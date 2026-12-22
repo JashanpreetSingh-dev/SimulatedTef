@@ -47,6 +47,8 @@ export interface EvaluationJobData {
    */
   writtenSectionAText?: string;
   writtenSectionBText?: string;
+  /** Exam session, shared with the live conversation, for AI cost tracking. */
+  sessionId?: string;
 }
 
 export interface EvaluationJobResult {

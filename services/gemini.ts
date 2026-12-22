@@ -173,15 +173,8 @@ export const LIVE_API_CONFIG = {
   turnDetectionTimeout: undefined as number | undefined, // Use Gemini's native turn detection
 } as const;
 
-/** Live WebSocket model for oral exam (`connectLive`). */
-const GEMINI_LIVE_MODEL = 'gemini-3.1-flash-live-preview';
-
 /** Live realtime mic input: 16-bit PCM at 16 kHz per Gemini Live API docs. */
 const GEMINI_LIVE_INPUT_SAMPLE_RATE = 16000;
-
-function isGemini31LiveModel(): boolean {
-  return GEMINI_LIVE_MODEL.includes('gemini-3.1') || GEMINI_LIVE_MODEL.includes('3.1-flash-live');
-}
 
 export const encodeAudio = (bytes: Uint8Array) => {
   let binary = '';
@@ -312,6 +305,7 @@ export const geminiService = {
   async transcribeAudio(
     audioBlob: globalThis.Blob,
     getToken: () => Promise<string | null>,
+    session: { sessionId?: string; mode?: string } = {},
   ): Promise<{
     transcript: string;
     fluency_analysis?: {
@@ -326,6 +320,8 @@ export const geminiService = {
     if (!token) throw new Error('Not authenticated — cannot transcribe audio');
 
     const form = new FormData();
+    if (session.sessionId) form.append('sessionId', session.sessionId);
+    if (session.mode) form.append('mode', session.mode);
     form.append('audio', audioBlob, 'recording.webm');
 
     const response = await fetch(`${getBackendUrl()}/api/transcribe`, {
@@ -352,6 +348,7 @@ export const geminiService = {
       turnDetectionTimeout?: number;
     },
     getToken?: () => Promise<string | null>,
+    session: { sessionId?: string; mode?: string } = {},
   ) {
     void options;
 
@@ -359,6 +356,6 @@ export const geminiService = {
 
     if (!getToken) throw new Error('getToken is required for connectLive (proxy mode)');
 
-    return connectLiveProxy(callbacks, systemInstruction, getToken);
+    return connectLiveProxy(callbacks, systemInstruction, getToken, { ...session, part });
   },
 };

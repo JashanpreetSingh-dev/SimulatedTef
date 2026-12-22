@@ -6,6 +6,7 @@ import { Worker } from 'bullmq';
 import { connection, redis } from '../config/redis';
 import { EvaluationJobData, EvaluationJobResult } from '../jobs/jobTypes';
 import { evaluateResponse } from '../services/geminiEvaluation';
+import { computeTextCostUsd, EVALUATION_MODEL } from '../services/geminiPricing';
 import { resultsService } from '../services/resultsService';
 import { resolveOralTranscript } from '../services/oralTranscriptService';
 import * as taskService from '../services/taskService';
@@ -92,9 +93,10 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
         fluencyAnalysis: providedFluencyAnalysis,
       } = job.data;
 
+      // Links this job's AI costs to the live conversation. Written work and regrades have none.
+      const sessionId = job.data.sessionId ?? `job-${job.id}`;
+
       // Tokens for the grading call. Transcription usage is recorded in aiUsageEvents by transcriptionService.
-      //   gemini-2.5-flash text input:   $0.30 / 1M tokens
-      //   gemini-2.5-flash text output:  $2.50 / 1M tokens
       let evalPromptTokens = 0;           // text tokens from evaluation step
       let totalCompletionTokens = 0;
 
@@ -128,7 +130,7 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
           await safeUpdateProgress(job, 15); // 15% - Transcribing
           await safePublish(channel, JSON.stringify({ status: 'active', progress: 15 }));
 
-          const resolved = await resolveOralTranscript(job.data);
+          const resolved = await resolveOralTranscript({ ...job.data, sessionId });
           ({ transcript, fluencyAnalysis, questionCount } = resolved);
 
           // Keep the transcript on the job so a retry after a grading failure doesn't transcribe again.
@@ -160,7 +162,8 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
           taskPartA,
           taskPartB,
           eo2RemainingSeconds,
-          fluencyAnalysis
+          fluencyAnalysis,
+          { userId, sessionId }
         );
 
         // Capture token usage from evaluation call (text input rate applies)
@@ -241,16 +244,13 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
           recordingId,
           transcript,
           ...(job.data.mockExamId && { mockExamId: job.data.mockExamId }),
-          // AI cost tracking (Gemini 2.5 Flash)
-          // Text input (eval): $0.30/1M — output: $2.50/1M
+          // AI cost tracking (grading call only; rates in geminiPricing.ts)
           aiTokens: {
             transcriptionPrompt: 0,
             evalPrompt: evalPromptTokens,
             completion: totalCompletionTokens,
           },
-          aiCost:
-            (evalPromptTokens * 0.00000030) +           // $0.30/1M text input
-            (totalCompletionTokens * 0.00000250),       // $2.50/1M text output
+          aiCost: computeTextCostUsd(EVALUATION_MODEL, evalPromptTokens, totalCompletionTokens),
         };
 
         // Save result to database

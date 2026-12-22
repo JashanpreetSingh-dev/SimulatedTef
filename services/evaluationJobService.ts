@@ -43,7 +43,9 @@ export const evaluationJobService = {
     /** OralExpression: omit when live transcript satisfies contract; worker then skips transcribe. */
     audioBlob?: Blob,
     /** OralExpression: graded only if the worker can't transcribe the recording. */
-    liveTranscript?: string
+    liveTranscript?: string,
+    /** Exam session, so transcription and grading costs join the live conversation's. */
+    sessionId?: string
   ): Promise<{ jobId: string }> {
     // Convert audio blob to base64 if provided
     let audioBlobBase64: string | undefined;
@@ -86,6 +88,7 @@ export const evaluationJobService = {
             writtenSectionBText,
             mockExamId,
             module,
+            sessionId,
           }),
         }
       );
@@ -120,6 +123,7 @@ export const evaluationJobService = {
           writtenSectionBText,
           mockExamId,
           module,
+          sessionId,
         }),
       });
 

@@ -210,6 +210,8 @@ export const HistoryList: React.FC<HistoryListProps> = ({ module }) => {
       return;
     }
 
+    const costSessionId = crypto.randomUUID(); // Groups the AI costs of this regrade
+
     // Mark as rechecking
     setRecheckingResults(prev => new Set(prev).add(resultId));
 
@@ -229,7 +231,10 @@ export const HistoryList: React.FC<HistoryListProps> = ({ module }) => {
             
             if (audioBlob) {
               // Re-transcribe the audio file
-              const transcriptionResult = await geminiService.transcribeAudio(audioBlob, getToken);
+              const transcriptionResult = await geminiService.transcribeAudio(audioBlob, getToken, {
+                sessionId: costSessionId,
+                mode: result.mode,
+              });
               transcript = transcriptionResult.transcript || '';
               fluencyAnalysis = transcriptionResult.fluency_analysis || null;
               console.log('✅ Audio re-transcribed successfully:', transcript.substring(0, 100) + (transcript.length > 100 ? '...' : ''));
@@ -377,7 +382,10 @@ export const HistoryList: React.FC<HistoryListProps> = ({ module }) => {
         writtenSectionAText || undefined, // writtenSectionAText
         writtenSectionBText || undefined, // writtenSectionBText
         undefined, // mockExamId
-        result.module // module
+        result.module, // module
+        undefined, // audioBlob
+        undefined, // liveTranscript
+        costSessionId
       );
 
       // Poll for completion - this returns the new SavedResult created by the worker

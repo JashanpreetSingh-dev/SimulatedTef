@@ -8,12 +8,43 @@ import { requireAuth, requireOwner } from '../middleware/auth';
 import { asyncHandler } from '../middleware/errorHandler';
 import { connectDB } from '../db/connection';
 import { createClerkClient } from '@clerk/backend';
+import {
+  averageSessionCosts,
+  COST_CATEGORIES,
+  loadCostRows,
+  loadSessionCosts,
+  sumByCategory,
+  type CostCategory,
+} from '../services/aiCostReport';
 
 const clerkClient = process.env.CLERK_SECRET_KEY
   ? createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY })
   : null;
 
 const router = Router();
+
+const round = (n: number, places: number) => Math.round(n * 10 ** places) / 10 ** places;
+
+/** Row for AI calls recorded without a user, so user totals still match the overall total. */
+const UNATTRIBUTED = 'unattributed';
+
+/** Clerk accepts at most 100 ids per lookup. */
+const CLERK_BATCH = 100;
+
+async function fetchUserEmails(userIds: string[]): Promise<Map<string, string>> {
+  const emails = new Map<string, string>();
+  if (!clerkClient) return emails;
+  for (let i = 0; i < userIds.length; i += CLERK_BATCH) {
+    const batch = userIds.slice(i, i + CLERK_BATCH);
+    try {
+      const { data: users } = await clerkClient.users.getUserList({ userId: batch, limit: batch.length });
+      for (const u of users) emails.set(u.id, u.emailAddresses[0]?.emailAddress || u.username || u.id);
+    } catch (err) {
+      console.error('Failed to fetch Clerk user emails:', err);
+    }
+  }
+  return emails;
+}
 
 /** Build a Date N days ago (start of day UTC) */
 function daysAgo(days: number): Date {
@@ -252,72 +283,8 @@ router.get(
       (usageByType['writtenExpressionSectionA'] ?? 0) +
       (usageByType['writtenExpressionSectionB'] ?? 0);
 
-    // Speaking cost
-    const speakingCostAgg = await db
-      .collection('conversationLogs')
-      .aggregate([
-        { $match: { startedAt: { $gte: since, $lte: until } } },
-        { $group: { _id: null, total: { $sum: '$metrics.totalCost' } } },
-      ])
-      .toArray();
-    const speakingCost = speakingCostAgg[0]?.total ?? 0;
-
-    // Oral eval cost
-    const oralEvalCostAgg = await db
-      .collection('results')
-      .aggregate([
-        { $match: { createdAt: { $gte: since, $lte: until }, module: 'oralExpression' } },
-        { $group: { _id: null, total: { $sum: { $ifNull: ['$aiCost', 0] } } } },
-      ])
-      .toArray();
-    const oralEvalCost = oralEvalCostAgg[0]?.total ?? 0;
-
-    // Written eval cost
-    const writtenEvalCostAgg = await db
-      .collection('results')
-      .aggregate([
-        { $match: { createdAt: { $gte: since, $lte: until }, module: 'writtenExpression' } },
-        { $group: { _id: null, total: { $sum: { $ifNull: ['$aiCost', 0] } } } },
-      ])
-      .toArray();
-    const writtenEvalCost = writtenEvalCostAgg[0]?.total ?? 0;
-
-    const aiDateMatch = { createdAt: { $gte: since, $lte: until } };
-    const [dailyRitualAgg, guidedWritingAgg, otherAiMiscAgg] = await Promise.all([
-      db
-        .collection('aiUsageEvents')
-        .aggregate([
-          { $match: { ...aiDateMatch, source: 'dailyRitualDeck' } },
-          { $group: { _id: null, total: { $sum: '$costUsd' } } },
-        ])
-        .toArray(),
-      db
-        .collection('aiUsageEvents')
-        .aggregate([
-          { $match: { ...aiDateMatch, source: 'guidedWritingFeedback' } },
-          { $group: { _id: null, total: { $sum: '$costUsd' } } },
-        ])
-        .toArray(),
-      db
-        .collection('aiUsageEvents')
-        .aggregate([
-          {
-            $match: {
-              ...aiDateMatch,
-              $nor: [{ source: 'dailyRitualDeck' }, { source: 'guidedWritingFeedback' }],
-            },
-          },
-          { $group: { _id: null, total: { $sum: '$costUsd' } } },
-        ])
-        .toArray(),
-    ]);
-    const dailyRitualAiCost = dailyRitualAgg[0]?.total ?? 0;
-    const guidedWritingAiCost = guidedWritingAgg[0]?.total ?? 0;
-    const otherAiMiscCost = otherAiMiscAgg[0]?.total ?? 0;
-    const miscAiRounded = Math.round(otherAiMiscCost * 100) / 100;
-    const dailyRitualRounded = Math.round(dailyRitualAiCost * 100) / 100;
-    const guidedWritingRounded = Math.round(guidedWritingAiCost * 100) / 100;
-    const aiSubtotal = dailyRitualAiCost + guidedWritingAiCost + otherAiMiscCost;
+    const cost = sumByCategory(await loadCostRows(db, since, until, (f) => dayBucketExpr(f, undefined)));
+    const costTotal = Object.values(cost).reduce((a, b) => a + b, 0);
 
     res.json({
       users: { total: totalUsers, d2c: d2cUsers, org: orgUsers },
@@ -329,14 +296,8 @@ router.get(
         mockExams,
       },
       cost: {
-        speaking: Math.round(speakingCost * 100) / 100,
-        oralEval: Math.round(oralEvalCost * 100) / 100,
-        writtenEval: Math.round(writtenEvalCost * 100) / 100,
-        dailyRitual: dailyRitualRounded,
-        guidedWriting: guidedWritingRounded,
-        otherAi: miscAiRounded,
-        total:
-          Math.round((speakingCost + oralEvalCost + writtenEvalCost + aiSubtotal) * 100) / 100,
+        ...(Object.fromEntries(COST_CATEGORIES.map((c) => [c, round(cost[c], 4)])) as Record<CostCategory, number>),
+        total: round(costTotal, 4),
       },
     });
   })
@@ -431,124 +392,21 @@ router.get(
     const parsed = parseDateRange(req);
     const { since, until } = parsed;
     const tz = chartUseLocalBuckets(parsed) ? parsed.chartTimeZone : undefined;
-    const dayStarted = dayBucketExpr('startedAt', tz);
-    const dayCreated = dayBucketExpr('createdAt', tz);
     const db = await connectDB();
 
-    const speakingCostAgg = await db
-      .collection('conversationLogs')
-      .aggregate([
-        { $match: { startedAt: { $gte: since, $lte: until } } },
-        {
-          $group: {
-            _id: dayStarted,
-            cost: { $sum: '$metrics.totalCost' },
-          },
-        },
-        { $sort: { _id: 1 } },
-      ])
-      .toArray();
-
-    const oralEvalCostAgg = await db
-      .collection('results')
-      .aggregate([
-        { $match: { createdAt: { $gte: since, $lte: until }, module: 'oralExpression' } },
-        {
-          $group: {
-            _id: dayCreated,
-            cost: { $sum: { $ifNull: ['$aiCost', 0] } },
-          },
-        },
-        { $sort: { _id: 1 } },
-      ])
-      .toArray();
-
-    const writtenEvalCostAgg = await db
-      .collection('results')
-      .aggregate([
-        { $match: { createdAt: { $gte: since, $lte: until }, module: 'writtenExpression' } },
-        {
-          $group: {
-            _id: dayCreated,
-            cost: { $sum: { $ifNull: ['$aiCost', 0] } },
-          },
-        },
-        { $sort: { _id: 1 } },
-      ])
-      .toArray();
-
-    const aiDayMatch = { createdAt: { $gte: since, $lte: until } };
-    const dayGroup = {
-      $group: {
-        _id: dayCreated,
-        cost: { $sum: '$costUsd' },
-      },
-    };
-    const [dailyRitualCostAgg, guidedWritingCostAgg, otherAiMiscCostAgg] = await Promise.all([
-      db
-        .collection('aiUsageEvents')
-        .aggregate([
-          { $match: { ...aiDayMatch, source: 'dailyRitualDeck' } },
-          dayGroup,
-          { $sort: { _id: 1 } },
-        ])
-        .toArray(),
-      db
-        .collection('aiUsageEvents')
-        .aggregate([
-          { $match: { ...aiDayMatch, source: 'guidedWritingFeedback' } },
-          dayGroup,
-          { $sort: { _id: 1 } },
-        ])
-        .toArray(),
-      db
-        .collection('aiUsageEvents')
-        .aggregate([
-          {
-            $match: {
-              ...aiDayMatch,
-              $nor: [{ source: 'dailyRitualDeck' }, { source: 'guidedWritingFeedback' }],
-            },
-          },
-          dayGroup,
-          { $sort: { _id: 1 } },
-        ])
-        .toArray(),
-    ]);
-
-    const speakingMap = new Map(speakingCostAgg.map((r) => [r._id, r.cost]));
-    const oralEvalMap = new Map(oralEvalCostAgg.map((r) => [r._id, r.cost]));
-    const writtenEvalMap = new Map(writtenEvalCostAgg.map((r) => [r._id, r.cost]));
-    const dailyRitualMap = new Map(dailyRitualCostAgg.map((r) => [r._id, r.cost]));
-    const guidedWritingMap = new Map(guidedWritingCostAgg.map((r) => [r._id, r.cost]));
-    const otherAiMiscMap = new Map(otherAiMiscCostAgg.map((r) => [r._id, r.cost]));
-
+    const rows = await loadCostRows(db, since, until, (f) => dayBucketExpr(f, tz));
     const labels = buildChartLabels(parsed);
-    const speakingCosts: number[] = [];
-    const oralEvalCosts: number[] = [];
-    const writtenEvalCosts: number[] = [];
-    const dailyRitualCosts: number[] = [];
-    const guidedWritingCosts: number[] = [];
-    const otherAiCosts: number[] = [];
-
-    for (const label of labels) {
-      speakingCosts.push(Math.round(((speakingMap.get(label) as number) ?? 0) * 10000) / 10000);
-      oralEvalCosts.push(Math.round(((oralEvalMap.get(label) as number) ?? 0) * 10000) / 10000);
-      writtenEvalCosts.push(Math.round(((writtenEvalMap.get(label) as number) ?? 0) * 10000) / 10000);
-      dailyRitualCosts.push(Math.round(((dailyRitualMap.get(label) as number) ?? 0) * 10000) / 10000);
-      guidedWritingCosts.push(Math.round(((guidedWritingMap.get(label) as number) ?? 0) * 10000) / 10000);
-      otherAiCosts.push(Math.round(((otherAiMiscMap.get(label) as number) ?? 0) * 10000) / 10000);
+    const dayIndex = new Map(labels.map((day, i) => [day, i]));
+    const series = Object.fromEntries(
+      COST_CATEGORIES.map((c) => [c, labels.map(() => 0)])
+    ) as Record<CostCategory, number[]>;
+    for (const row of rows) {
+      const i = dayIndex.get(row.day);
+      if (i !== undefined) series[row.category][i] += row.cost;
     }
+    for (const c of COST_CATEGORIES) series[c] = series[c].map((v) => round(v, 4));
 
-    res.json({
-      labels,
-      speaking: speakingCosts,
-      oralEval: oralEvalCosts,
-      writtenEval: writtenEvalCosts,
-      dailyRitual: dailyRitualCosts,
-      guidedWriting: guidedWritingCosts,
-      otherAi: otherAiCosts,
-    });
+    res.json({ labels, ...series });
   })
 );
 
@@ -583,7 +441,6 @@ router.get(
                 ],
               },
             },
-            totalCost: { $sum: '$metrics.totalCost' },
           },
         },
       ])
@@ -594,14 +451,10 @@ router.get(
     let failed = 0;
     let totalDuration = 0;
     let totalTokens = 0;
-    let totalSessions = 0;
-    let totalCostThisMonth = 0;
 
     for (const row of healthAgg) {
       const status = (row._id || '').toLowerCase();
       const count = row.count as number;
-      totalSessions += count;
-      totalCostThisMonth += row.totalCost as number;
 
       if (status === 'completed') {
         completed = count;
@@ -614,83 +467,51 @@ router.get(
       }
     }
 
+    const monthRows = await loadCostRows(db, monthStart.toISOString(), now.toISOString(), (f) =>
+      dayBucketExpr(f, undefined)
+    );
+    const month = sumByCategory(monthRows);
+
     res.json({
       completed,
       abandoned,
       failed,
-      avgDurationSeconds: totalSessions > 0 ? Math.round(totalDuration / totalSessions) : 0,
-      avgTokensPerSession: totalSessions > 0 ? Math.round(totalTokens / totalSessions) : 0,
-      totalCostThisMonth: Math.round(totalCostThisMonth * 100) / 100,
+      avgDurationSeconds: completed > 0 ? Math.round(totalDuration / completed) : 0,
+      avgTokensPerSession: completed > 0 ? Math.round(totalTokens / completed) : 0,
+      // Everything a speaking session costs: conversation, transcription and grading
+      totalCostThisMonth: round(month.speaking + month.transcription + month.oralEval, 4),
     });
   })
 );
 
 /**
- * GET /api/owner/recent-sessions
- * Most recent speaking sessions
+ * GET /api/owner/session-costs
+ * Full AI cost of each exam session, plus averages by exam type.
+ * Optional `userId` narrows it to one user.
  */
 router.get(
-  '/recent-sessions',
+  '/session-costs',
   requireAuth,
   requireOwner,
   asyncHandler(async (req: Request, res: Response) => {
-    const limit = Math.min(parseInt(req.query.limit as string) || 20, 100);
+    const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
+    const userId = typeof req.query.userId === 'string' ? req.query.userId : undefined;
     const { since, until } = parseDateRange(req);
     const db = await connectDB();
 
-    const filter: any = { startedAt: { $gte: since, $lte: until } };
+    const all = await loadSessionCosts(db, since, until, userId);
+    const page = all.slice(0, limit);
+    const ids = [...new Set(page.map((s) => s.userId).filter((id): id is string => Boolean(id)))];
+    const emails = await fetchUserEmails(ids);
 
-    const sessions = await db
-      .collection('conversationLogs')
-      .find(filter)
-      .sort({ startedAt: -1 })
-      .limit(limit)
-      .project({
-        userId: 1,
-        examType: 1,
-        startedAt: 1,
-        duration: 1,
-        status: 1,
-        'metrics.totalCost': 1,
-        'metrics.totalBilledPromptTokens': 1,
-        'metrics.totalCompletionTokens': 1,
-        'metrics.messageCount': 1,
-        'metrics.aiMessageCount': 1,
-      })
-      .toArray();
-
-    // Batch-fetch emails from Clerk
-    const uniqueIds = [...new Set(sessions.map((s) => s.userId as string))];
-    const emailMap = new Map<string, string>();
-    if (clerkClient && uniqueIds.length > 0) {
-      try {
-        const { data: users } = await clerkClient.users.getUserList({
-          userId: uniqueIds,
-          limit: uniqueIds.length,
-        });
-        for (const u of users) {
-          const email = u.emailAddresses[0]?.emailAddress || u.username || u.id;
-          emailMap.set(u.id, email);
-        }
-      } catch (err) {
-        console.error('Failed to fetch Clerk user emails:', err);
-      }
-    }
-
-    const result = sessions.map((s) => ({
-      userId: s.userId,
-      userEmail: emailMap.get(s.userId) ?? s.userId,
-      examType: s.examType,
-      startedAt: s.startedAt,
-      duration: s.duration ?? 0,
-      status: s.status,
-      cost: s.metrics?.totalCost ?? 0,
-      billedPromptTokens: s.metrics?.totalBilledPromptTokens ?? 0,
-      completionTokens: s.metrics?.totalCompletionTokens ?? 0,
-      turns: s.metrics?.aiMessageCount ?? 0,
-    }));
-
-    res.json(result);
+    res.json({
+      total: all.length,
+      averages: averageSessionCosts(all),
+      sessions: page.map((s) => ({
+        ...s,
+        userEmail: (s.userId && emails.get(s.userId)) || s.userId || 'Unknown user',
+      })),
+    });
   })
 );
 
@@ -706,174 +527,54 @@ router.get(
     const { since, until } = parseDateRange(req);
     const db = await connectDB();
 
-    // Speaking cost + session count per user
-    const speakingAgg = await db
-      .collection('conversationLogs')
-      .aggregate([
-        { $match: { startedAt: { $gte: since, $lte: until } } },
-        {
-          $group: {
-            _id: '$userId',
-            speakingCost: { $sum: '$metrics.totalCost' },
-            speakingSessions: { $sum: 1 },
-          },
-        },
-      ])
-      .toArray();
-
-    // Oral eval cost + count per user (include all results, cost 0 if aiCost not set)
-    const oralAgg = await db
-      .collection('results')
-      .aggregate([
-        { $match: { createdAt: { $gte: since, $lte: until }, module: 'oralExpression' } },
-        {
-          $group: {
-            _id: '$userId',
-            oralEvalCost: { $sum: { $ifNull: ['$aiCost', 0] } },
-            oralEvals: { $sum: 1 },
-          },
-        },
-      ])
-      .toArray();
-
-    // Written eval cost + count per user (include all results, cost 0 if aiCost not set)
-    const writtenAgg = await db
-      .collection('results')
-      .aggregate([
-        { $match: { createdAt: { $gte: since, $lte: until }, module: 'writtenExpression' } },
-        {
-          $group: {
-            _id: '$userId',
-            writtenEvalCost: { $sum: { $ifNull: ['$aiCost', 0] } },
-            writtenEvals: { $sum: 1 },
-          },
-        },
-      ])
-      .toArray();
-
-    const aiUserMatch = {
-      createdAt: { $gte: since, $lte: until },
-      userId: { $exists: true, $nin: [null, ''] },
-    };
-    const userAiGroup = {
-      $group: {
-        _id: '$userId',
-        events: { $sum: 1 },
-        aiCost: { $sum: '$costUsd' },
-      },
-    };
-    const [dailyRitualUserAgg, guidedWritingUserAgg, otherAiUserAgg] = await Promise.all([
+    const [costRows, sessions, evalCounts] = await Promise.all([
+      loadCostRows(db, since, until, (f) => dayBucketExpr(f, undefined)),
+      loadSessionCosts(db, since, until),
       db
-        .collection('aiUsageEvents')
-        .aggregate([{ $match: { ...aiUserMatch, source: 'dailyRitualDeck' } }, userAiGroup])
-        .toArray(),
-      db
-        .collection('aiUsageEvents')
-        .aggregate([{ $match: { ...aiUserMatch, source: 'guidedWritingFeedback' } }, userAiGroup])
-        .toArray(),
-      db
-        .collection('aiUsageEvents')
+        .collection('results')
         .aggregate([
           {
             $match: {
-              ...aiUserMatch,
-              $nor: [{ source: 'dailyRitualDeck' }, { source: 'guidedWritingFeedback' }],
+              createdAt: { $gte: since, $lte: until },
+              module: { $in: ['oralExpression', 'writtenExpression'] },
             },
           },
-          userAiGroup,
+          { $group: { _id: { userId: '$userId', module: '$module' }, count: { $sum: 1 } } },
         ])
         .toArray(),
     ]);
 
-    // Merge into a map keyed by userId
-    const userMap = new Map<string, {
-      speakingSessions: number;
-      speakingCost: number;
-      oralEvals: number;
-      oralEvalCost: number;
-      writtenEvals: number;
-      writtenEvalCost: number;
-      dailyRitualEvents: number;
-      dailyRitualCost: number;
-      guidedWritingEvents: number;
-      guidedWritingCost: number;
-      otherEvents: number;
-      otherAiCost: number;
-    }>();
-
-    function getOrCreate(userId: string) {
-      if (!userMap.has(userId)) {
-        userMap.set(userId, {
-          speakingSessions: 0,
-          speakingCost: 0,
-          oralEvals: 0,
-          oralEvalCost: 0,
-          writtenEvals: 0,
-          writtenEvalCost: 0,
-          dailyRitualEvents: 0,
-          dailyRitualCost: 0,
-          guidedWritingEvents: 0,
-          guidedWritingCost: 0,
-          otherEvents: 0,
-          otherAiCost: 0,
-        });
-      }
-      return userMap.get(userId)!;
+    const emptyUser = () => ({
+      cost: sumByCategory([]),
+      calls: sumByCategory([]),
+      speakingSessions: 0,
+      oralEvals: 0,
+      writtenEvals: 0,
+    });
+    const userMap = new Map<string, ReturnType<typeof emptyUser>>();
+    function getOrCreate(userId: string | null) {
+      const id = userId || UNATTRIBUTED;
+      let entry = userMap.get(id);
+      if (!entry) userMap.set(id, (entry = emptyUser()));
+      return entry;
     }
 
-    for (const r of speakingAgg) {
-      const u = getOrCreate(r._id as string);
-      u.speakingSessions = r.speakingSessions as number;
-      u.speakingCost = r.speakingCost as number;
+    for (const row of costRows) {
+      const u = getOrCreate(row.userId);
+      u.cost[row.category] += row.cost;
+      u.calls[row.category] += row.calls;
     }
-    for (const r of oralAgg) {
-      const u = getOrCreate(r._id as string);
-      u.oralEvals = r.oralEvals as number;
-      u.oralEvalCost = r.oralEvalCost as number;
+    for (const s of sessions) {
+      if (s.hasLive) getOrCreate(s.userId).speakingSessions += 1;
     }
-    for (const r of writtenAgg) {
-      const u = getOrCreate(r._id as string);
-      u.writtenEvals = r.writtenEvals as number;
-      u.writtenEvalCost = r.writtenEvalCost as number;
-    }
-    for (const r of dailyRitualUserAgg) {
-      const uid = r._id as string;
-      if (!uid) continue;
-      const u = getOrCreate(uid);
-      u.dailyRitualEvents = r.events as number;
-      u.dailyRitualCost = r.aiCost as number;
-    }
-    for (const r of guidedWritingUserAgg) {
-      const uid = r._id as string;
-      if (!uid) continue;
-      const u = getOrCreate(uid);
-      u.guidedWritingEvents = r.events as number;
-      u.guidedWritingCost = r.aiCost as number;
-    }
-    for (const r of otherAiUserAgg) {
-      const uid = r._id as string;
-      if (!uid) continue;
-      const u = getOrCreate(uid);
-      u.otherEvents = r.events as number;
-      u.otherAiCost = r.aiCost as number;
+    for (const r of evalCounts) {
+      const u = getOrCreate(r._id.userId);
+      if (r._id.module === 'oralExpression') u.oralEvals = r.count;
+      else u.writtenEvals = r.count;
     }
 
-    // Batch Clerk email lookup
-    const uniqueIds = [...userMap.keys()];
-    const emailMap = new Map<string, string>();
-    if (clerkClient && uniqueIds.length > 0) {
-      try {
-        const { data: users } = await clerkClient.users.getUserList({
-          userId: uniqueIds,
-          limit: uniqueIds.length,
-        });
-        for (const u of users) {
-          emailMap.set(u.id, u.emailAddresses[0]?.emailAddress || u.username || u.id);
-        }
-      } catch (err) {
-        console.error('Failed to fetch Clerk user emails:', err);
-      }
-    }
+    const uniqueIds = [...userMap.keys()].filter((id) => id !== UNATTRIBUTED);
+    const emailMap = await fetchUserEmails(uniqueIds);
 
     const subByUser = new Map<string, { tier: string; status: string }>();
     if (uniqueIds.length > 0) {
@@ -909,32 +610,25 @@ router.get(
 
         return {
           userId,
-          userEmail: emailMap.get(userId) ?? userId,
+          userEmail: userId === UNATTRIBUTED ? 'Not linked to a user' : emailMap.get(userId) ?? userId,
           subscriptionTier,
           subscriptionStatus,
           isPayingSubscriber,
           speakingSessions: data.speakingSessions,
-          speakingCost: Math.round(data.speakingCost * 10000) / 10000,
+          speakingCost: round(data.cost.speaking, 4),
+          transcriptions: data.calls.transcription,
+          transcriptionCost: round(data.cost.transcription, 4),
           oralEvals: data.oralEvals,
-          oralEvalCost: Math.round(data.oralEvalCost * 10000) / 10000,
+          oralEvalCost: round(data.cost.oralEval, 4),
           writtenEvals: data.writtenEvals,
-          writtenEvalCost: Math.round(data.writtenEvalCost * 10000) / 10000,
-          dailyRitualEvents: data.dailyRitualEvents,
-          dailyRitualCost: Math.round(data.dailyRitualCost * 10000) / 10000,
-          guidedWritingEvents: data.guidedWritingEvents,
-          guidedWritingCost: Math.round(data.guidedWritingCost * 10000) / 10000,
-          otherEvents: data.otherEvents,
-          otherAiCost: Math.round(data.otherAiCost * 10000) / 10000,
-          totalCost:
-            Math.round(
-              (data.speakingCost +
-                data.oralEvalCost +
-                data.writtenEvalCost +
-                data.dailyRitualCost +
-                data.guidedWritingCost +
-                data.otherAiCost) *
-                10000
-            ) / 10000,
+          writtenEvalCost: round(data.cost.writtenEval, 4),
+          dailyRitualEvents: data.calls.dailyRitual,
+          dailyRitualCost: round(data.cost.dailyRitual, 4),
+          guidedWritingEvents: data.calls.guidedWriting,
+          guidedWritingCost: round(data.cost.guidedWriting, 4),
+          otherEvents: data.calls.otherAi,
+          otherAiCost: round(data.cost.otherAi, 4),
+          totalCost: round(Object.values(data.cost).reduce((a, b) => a + b, 0), 4),
         };
       })
       .sort((a, b) => b.totalCost - a.totalCost);
@@ -958,7 +652,7 @@ router.get(
     const now = new Date();
     const todayStart = new Date(now);
     todayStart.setUTCHours(0, 0, 0, 0);
-    const mtdStart = new Date(now.getUTCFullYear(), now.getUTCMonth(), 1);
+    const mtdStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 
     const todayIso = todayStart.toISOString();
     const mtdIso = mtdStart.toISOString();

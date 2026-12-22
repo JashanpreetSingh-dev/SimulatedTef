@@ -7,17 +7,18 @@ import {
   fetchActivityChart,
   fetchCostBreakdown,
   fetchSessionHealth,
-  fetchRecentSessions,
+  fetchSessionCosts,
   fetchUserCosts,
   fetchGeminiUsage,
   type OwnerStats,
   type ActivityChart,
   type CostBreakdown,
   type SessionHealth,
-  type RecentSession,
+  type SessionCosts,
   type UserCost,
   type GeminiUsage,
 } from '../services/ownerApi';
+import { SessionCostsPanel, SessionCostList, ShownCount } from '../components/owner/SessionCostsPanel';
 import {
   LineChart,
   Line,
@@ -174,10 +175,6 @@ function fmtDuration(seconds: number): string {
   const s = seconds % 60;
   return `${m}m ${s.toString().padStart(2, '0')}s`;
 }
-function truncateId(id: string): string {
-  if (id.length <= 12) return id;
-  return id.slice(0, 10) + '...';
-}
 
 // --- KPI Card ---
 function KpiCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
@@ -241,15 +238,25 @@ function ProgressBar({ label, value, total, color }: { label: string; value: num
 // --- User Detail Modal ---
 function UserDetailModal({
   user,
-  sessions,
+  dateRange,
   onClose,
 }: {
   user: UserCost;
-  sessions: RecentSession[];
+  dateRange: DateRange;
   onClose: () => void;
 }) {
-  const userSessions = sessions.filter(s => s.userId === user.userId);
+  const { getToken } = useAuth();
+  const [sessions, setSessions] = useState<SessionCosts | null>(null);
+  const [sessionsError, setSessionsError] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let current = true;
+    fetchSessionCosts(async () => getToken(), dateRange.startDate, dateRange.endDate, { userId: user.userId })
+      .then(r => { if (current) setSessions(r); })
+      .catch(() => { if (current) setSessionsError(true); });
+    return () => { current = false; };
+  }, [user.userId, dateRange, getToken]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) { if (e.key === 'Escape') onClose(); }
@@ -259,21 +266,28 @@ function UserDetailModal({
 
   const services = [
     {
-      label: 'Speaking Practice',
+      label: 'Live conversation',
       count: user.speakingSessions,
       unit: 'sessions',
       cost: user.speakingCost,
       color: 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300',
     },
     {
-      label: 'Oral Evaluation',
+      label: 'Transcription',
+      count: user.transcriptions,
+      unit: 'calls',
+      cost: user.transcriptionCost,
+      color: 'bg-sky-100 dark:bg-sky-900/30 text-sky-800 dark:text-sky-200',
+    },
+    {
+      label: 'Oral grading',
       count: user.oralEvals,
       unit: 'evals',
       cost: user.oralEvalCost,
       color: 'bg-violet-100 dark:bg-violet-900/30 text-violet-700 dark:text-violet-300',
     },
     {
-      label: 'Written Evaluation',
+      label: 'Written grading',
       count: user.writtenEvals,
       unit: 'evals',
       cost: user.writtenEvalCost,
@@ -346,59 +360,31 @@ function UserDetailModal({
                 <p className="text-xs opacity-80">{svc.unit}</p>
                 <p className="text-xs font-semibold">{fmtDollars2(svc.cost)}</p>
                 {svc.count > 0 && (
-                  <p className="text-xs opacity-70">avg {fmtDollars2(svc.cost / svc.count)}</p>
+                  <p className="text-xs opacity-70">avg {fmtDollars(svc.cost / svc.count)}</p>
                 )}
               </div>
             ))}
           </div>
 
-          {/* Recent speaking sessions */}
-          {userSessions.length > 0 && (
-            <div>
-              <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide mb-2">
-                Speaking Sessions ({userSessions.length})
-              </h3>
+          {/* What each of this user's sessions cost */}
+          <div>
+            <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide mb-2">
+              Cost per session{sessions ? ` (${sessions.total})` : ''}
+            </h3>
+            {sessions ? (
               <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="text-left text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-700/30">
-                      <th className="px-3 py-2">Type</th>
-                      <th className="px-3 py-2">Duration</th>
-                      <th className="px-3 py-2">Status</th>
-                      <th className="px-3 py-2 text-right">Cost</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-700/50">
-                    {userSessions.map((s, i) => (
-                      <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-700/30">
-                        <td className="px-3 py-2 text-slate-600 dark:text-slate-300">{s.examType}</td>
-                        <td className="px-3 py-2 text-slate-500 dark:text-slate-400 whitespace-nowrap">{fmtDuration(s.duration)}</td>
-                        <td className="px-3 py-2"><StatusBadge status={s.status} /></td>
-                        <td className="px-3 py-2 text-right text-slate-600 dark:text-slate-300">{fmtDollars(s.cost)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <SessionCostList sessions={sessions.sessions} />
+                <ShownCount shown={sessions.sessions.length} total={sessions.total} />
               </div>
-            </div>
-          )}
+            ) : (
+              <p className="text-xs text-slate-400 dark:text-slate-500">
+                {sessionsError ? 'Could not load sessions. Close and reopen to try again.' : 'Loading sessions…'}
+              </p>
+            )}
+          </div>
         </div>
       </div>
     </div>
-  );
-}
-
-// --- Status badge ---
-function StatusBadge({ status }: { status: string }) {
-  const styles: Record<string, string> = {
-    completed: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400',
-    abandoned:  'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400',
-    failed:     'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400',
-  };
-  return (
-    <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${styles[status] || 'bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300'}`}>
-      {status}
-    </span>
   );
 }
 
@@ -572,13 +558,12 @@ export function OwnerDashboard() {
   const [activity, setActivity]     = useState<ActivityChart | null>(null);
   const [costs, setCosts]           = useState<CostBreakdown | null>(null);
   const [health, setHealth]         = useState<SessionHealth | null>(null);
-  const [sessions, setSessions]     = useState<RecentSession[]>([]);
+  const [sessions, setSessions]     = useState<SessionCosts | null>(null);
   const [userCosts, setUserCosts]   = useState<UserCost[]>([]);
   const [loading, setLoading]       = useState(true);
   const [error, setError]           = useState<string | null>(null);
   const [pageTab, setPageTab]       = useState<'overview' | 'sessions' | 'users' | 'gemini'>('overview');
   const [geminiUsage, setGeminiUsage] = useState<GeminiUsage | null>(null);
-  const [sessionTab, setSessionTab] = useState<'overview' | 'tokens'>('overview');
   const [userSort, setUserSort]     = useState<{ key: keyof UserCost; dir: 'asc' | 'desc' }>({ key: 'totalCost', dir: 'desc' });
   const [selectedUser, setSelectedUser] = useState<UserCost | null>(null);
 
@@ -593,7 +578,7 @@ export function OwnerDashboard() {
         fetchActivityChart(gt, startDate, endDate),
         fetchCostBreakdown(gt, startDate, endDate),
         fetchSessionHealth(gt),
-        fetchRecentSessions(gt, 50, startDate, endDate),
+        fetchSessionCosts(gt, startDate, endDate),
         fetchUserCosts(gt, startDate, endDate),
       ]);
       setStats(s); setActivity(a); setCosts(c);
@@ -631,9 +616,10 @@ export function OwnerDashboard() {
   const costChartData = costs
     ? costs.labels.map((date, i) => ({
         date: date.slice(5),
-        Speaking: costs.speaking?.[i] ?? 0,
-        'Oral Eval': costs.oralEval?.[i] ?? 0,
-        'Written Eval': costs.writtenEval?.[i] ?? 0,
+        'Live conversation': costs.speaking?.[i] ?? 0,
+        Transcription: costs.transcription?.[i] ?? 0,
+        'Oral grading': costs.oralEval?.[i] ?? 0,
+        'Written grading': costs.writtenEval?.[i] ?? 0,
         'Daily ritual': costs.dailyRitual?.[i] ?? 0,
         'Guided writing': costs.guidedWriting?.[i] ?? 0,
         'Other AI': costs.otherAi?.[i] ?? 0,
@@ -654,9 +640,10 @@ export function OwnerDashboard() {
   const costTotal = stats ? stats.cost.total : 0;
   const costItems = stats
     ? [
-        { label: 'Speaking (Live)', amount: stats.cost.speaking ?? 0,       color: 'bg-indigo-500' },
-        { label: 'Oral Eval',       amount: stats.cost.oralEval ?? 0,      color: 'bg-violet-500' },
-        { label: 'Written Eval',    amount: stats.cost.writtenEval ?? 0,   color: 'bg-fuchsia-500' },
+        { label: 'Live conversation', amount: stats.cost.speaking ?? 0,       color: 'bg-indigo-500' },
+        { label: 'Transcription', amount: stats.cost.transcription ?? 0, color: 'bg-sky-500' },
+        { label: 'Oral grading',       amount: stats.cost.oralEval ?? 0,      color: 'bg-violet-500' },
+        { label: 'Written grading',    amount: stats.cost.writtenEval ?? 0,   color: 'bg-fuchsia-500' },
         { label: 'Daily ritual',    amount: stats.cost.dailyRitual ?? 0,   color: 'bg-teal-500' },
         { label: 'Guided writing',  amount: stats.cost.guidedWriting ?? 0, color: 'bg-amber-500' },
         { label: 'Other AI',        amount: stats.cost.otherAi ?? 0,       color: 'bg-stone-500' },
@@ -688,6 +675,7 @@ export function OwnerDashboard() {
     (acc, u) => ({
       speakingSessions: acc.speakingSessions + u.speakingSessions,
       speakingCost:     acc.speakingCost     + u.speakingCost,
+      transcriptionCost: acc.transcriptionCost + u.transcriptionCost,
       oralEvals:        acc.oralEvals        + u.oralEvals,
       oralEvalCost:     acc.oralEvalCost     + u.oralEvalCost,
       writtenEvals:     acc.writtenEvals     + u.writtenEvals,
@@ -701,6 +689,7 @@ export function OwnerDashboard() {
     {
       speakingSessions: 0,
       speakingCost: 0,
+      transcriptionCost: 0,
       oralEvals: 0,
       oralEvalCost: 0,
       writtenEvals: 0,
@@ -719,7 +708,7 @@ export function OwnerDashboard() {
 
         {/* ── Top bar ── */}
         <div className="space-y-2 sm:space-y-0 sm:flex sm:items-center sm:justify-between gap-3">
-          <div className="flex items-center justify-between sm:justify-start gap-3">
+          <div className="flex flex-wrap items-center justify-between sm:justify-start gap-3">
             <h1 className="text-lg sm:text-xl md:text-2xl font-bold text-slate-800 dark:text-slate-100 shrink-0">Owner Dashboard</h1>
             <div className="flex gap-0.5 sm:gap-1 bg-slate-100 dark:bg-slate-800 rounded-lg p-1">
               {(['overview', 'sessions', 'users', 'gemini'] as const).map(tab => (
@@ -851,9 +840,10 @@ export function OwnerDashboard() {
                           <YAxis tick={{ fontSize: 10 }} stroke="#94a3b8" tickFormatter={v => `$${v}`} width={32} />
                           <Tooltip contentStyle={{ backgroundColor: '#1e293b', border: 'none', borderRadius: 8, color: '#e2e8f0', fontSize: 12 }} formatter={(v: number) => fmtDollars(v)} />
                           <Legend wrapperStyle={{ fontSize: 9 }} iconSize={8} />
-                          <Line type="monotone" dataKey="Speaking"    stroke="#6366f1" strokeWidth={2} dot={false} />
-                          <Line type="monotone" dataKey="Oral Eval"   stroke="#8b5cf6" strokeWidth={2} dot={false} />
-                          <Line type="monotone" dataKey="Written Eval" stroke="#d946ef" strokeWidth={2} dot={false} />
+                          <Line type="monotone" dataKey="Live conversation" stroke="#6366f1" strokeWidth={2} dot={false} />
+                          <Line type="monotone" dataKey="Transcription" stroke="#0ea5e9" strokeWidth={2} dot={false} />
+                          <Line type="monotone" dataKey="Oral grading"   stroke="#8b5cf6" strokeWidth={2} dot={false} />
+                          <Line type="monotone" dataKey="Written grading" stroke="#d946ef" strokeWidth={2} dot={false} />
                           <Line type="monotone" dataKey="Daily ritual" stroke="#14b8a6" strokeWidth={2} dot={false} />
                           <Line type="monotone" dataKey="Guided writing" stroke="#f59e0b" strokeWidth={2} dot={false} />
                           <Line type="monotone" dataKey="Other AI" stroke="#78716c" strokeWidth={2} dot={false} />
@@ -878,9 +868,9 @@ export function OwnerDashboard() {
                     </div>
                     <div className="space-y-2 text-sm">
                       {[
-                        { label: 'Avg Duration',          value: fmtDuration(health.avgDurationSeconds) },
-                        { label: 'Avg Tokens / Session',  value: fmt(health.avgTokensPerSession) },
-                        { label: 'Total Cost (this month)',value: fmtDollars2(health.totalCostThisMonth) },
+                        { label: 'Avg Duration (completed)',          value: fmtDuration(health.avgDurationSeconds) },
+                        { label: 'Avg Live Tokens (completed)',  value: fmt(health.avgTokensPerSession) },
+                        { label: 'Speaking Cost (this month)',value: fmtDollars2(health.totalCostThisMonth) },
                       ].map(r => (
                         <div key={r.label} className="flex justify-between">
                           <span className="text-slate-500 dark:text-slate-400">{r.label}</span>
@@ -895,6 +885,8 @@ export function OwnerDashboard() {
 
             {/* ══ SESSIONS TAB ══ */}
             {pageTab === 'sessions' && <>
+
+              {sessions && <SessionCostsPanel data={sessions} rangeLabel={dateRange.label} />}
 
               {/* AI Model Reference */}
               <div className="bg-white dark:bg-slate-800 rounded-xl p-4 md:p-6 shadow-sm border border-slate-200 dark:border-slate-700">
@@ -913,12 +905,12 @@ export function OwnerDashboard() {
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-700/50">
                       {[
-                        { model: 'gemini-3.1-flash-live-preview', feature: 'Oral exam live session',              where: 'Browser WS',   inPrice: '$3.00 (audio)',  outPrice: '$12.00 (audio)', tracked: true  },
-                        { model: 'gemini-2.5-flash',              feature: 'Oral eval + transcription',          where: 'Server worker', inPrice: '$1.00 (audio)', outPrice: '$2.50',          tracked: true  },
-                        { model: 'gemini-2.5-flash',              feature: 'Written expression eval',           where: 'Server worker', inPrice: '$0.30',          outPrice: '$2.50',          tracked: true  },
-                        { model: 'gemini-2.5-flash',              feature: 'Daily ritual deck generation',      where: 'Server',        inPrice: '$0.30',          outPrice: '$2.50',          tracked: false },
-                        { model: 'gemini-2.5-flash',              feature: 'Guided writing feedback',           where: 'Browser',       inPrice: '$0.30',          outPrice: '$2.50',          tracked: false },
-                        { model: 'gemini-2.5-flash',              feature: 'Assignment title generation',       where: 'Server',        inPrice: '$0.30',          outPrice: '$2.50',          tracked: false },
+                        { model: 'gemini-3.8-live',               feature: 'Oral exam live session',              where: 'Server WS proxy', inPrice: '$3.00 (audio)',  outPrice: '$12.00 (audio)', tracked: true  },
+                        { model: 'gemini-3.8-flash',              feature: 'Oral eval + transcription',          where: 'Server worker', inPrice: '$0.75 ($1.50 from Jan 2027)', outPrice: '$3.75 ($7.50 from Jan 2027)',          tracked: true  },
+                        { model: 'gemini-3.8-flash',              feature: 'Written expression eval',           where: 'Server worker', inPrice: '$0.75 ($1.50 from Jan 2027)',          outPrice: '$3.75 ($7.50 from Jan 2027)',          tracked: true  },
+                        { model: 'gemini-2.5-flash',              feature: 'Daily ritual deck generation',      where: 'Server',        inPrice: '$0.30',          outPrice: '$2.50',          tracked: true  },
+                        { model: 'gemini-2.5-flash',              feature: 'Guided writing feedback',           where: 'Server',        inPrice: '$0.30',          outPrice: '$2.50',          tracked: true  },
+                        { model: 'gemini-2.5-flash',              feature: 'Assignment title generation',       where: 'Server',        inPrice: '$0.30',          outPrice: '$2.50',          tracked: true  },
                         { model: 'gemini-2.5-flash',              feature: 'Reading/Listening Q generation',   where: 'CLI',           inPrice: '$0.30',          outPrice: '$2.50',          tracked: false },
                       ].map((row, i) => (
                         <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-700/30">
@@ -939,131 +931,6 @@ export function OwnerDashboard() {
                 </div>
               </div>
 
-              {/* Speaking Sessions Table */}
-              {sessions.length > 0 && (
-                <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
-                  <div className="p-4 md:px-6 md:py-4 border-b border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                    <div>
-                      <h2 className="text-sm font-bold text-slate-700 dark:text-slate-200">Speaking Sessions</h2>
-                      <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5 hidden sm:block">gemini-3.1-flash-live-preview · audio in $3/1M · audio out $12/1M · {dateRange.label}</p>
-                      <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5 sm:hidden">{dateRange.label}</p>
-                    </div>
-                    <div className="flex gap-1 bg-slate-100 dark:bg-slate-700 rounded-lg p-1 self-start">
-                      {(['overview', 'tokens'] as const).map(tab => (
-                        <button key={tab} onClick={() => setSessionTab(tab)}
-                          className={`px-3 py-1 text-xs font-semibold rounded capitalize transition-colors ${
-                            sessionTab === tab
-                              ? 'bg-white dark:bg-slate-600 text-slate-700 dark:text-slate-100 shadow-sm'
-                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                          }`}
-                        >
-                          {tab}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {sessionTab === 'overview' ? (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-sm min-w-[420px]">
-                        <thead>
-                          <tr className="text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide border-b border-slate-200 dark:border-slate-700">
-                            <th className="px-4 sm:px-6 py-3">User</th>
-                            <th className="px-4 sm:px-6 py-3 hidden md:table-cell">Started</th>
-                            <th className="px-4 sm:px-6 py-3 hidden sm:table-cell">Type</th>
-                            <th className="px-4 sm:px-6 py-3">Duration</th>
-                            <th className="px-4 sm:px-6 py-3">Status</th>
-                            <th className="px-4 sm:px-6 py-3 text-right">Cost</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-slate-700/50">
-                          {sessions.map((s, i) => (
-                            <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-700/30">
-                              <td className="px-4 sm:px-6 py-3 font-mono text-xs text-slate-600 dark:text-slate-300 max-w-[120px] sm:max-w-[200px] truncate">{s.userEmail || truncateId(s.userId)}</td>
-                              <td className="px-4 sm:px-6 py-3 text-slate-500 dark:text-slate-400 text-xs whitespace-nowrap hidden md:table-cell">{new Date(s.startedAt).toLocaleString()}</td>
-                              <td className="px-4 sm:px-6 py-3 text-slate-600 dark:text-slate-300 text-xs hidden sm:table-cell">{s.examType}</td>
-                              <td className="px-4 sm:px-6 py-3 text-slate-600 dark:text-slate-300 text-xs whitespace-nowrap">{fmtDuration(s.duration)}</td>
-                              <td className="px-4 sm:px-6 py-3"><StatusBadge status={s.status} /></td>
-                              <td className="px-4 sm:px-6 py-3 text-right text-slate-600 dark:text-slate-300 text-xs whitespace-nowrap">{fmtDollars(s.cost)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <>
-                      {/* Mobile: card list */}
-                      <div className="sm:hidden divide-y divide-slate-100 dark:divide-slate-700/50">
-                        {sessions.map((s, i) => {
-                          const inCost  = s.billedPromptTokens * 0.000003;
-                          const outCost = s.completionTokens * 0.000012;
-                          return (
-                            <div key={i} className="p-4 space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-mono text-xs text-slate-600 dark:text-slate-300 truncate">{s.userEmail || truncateId(s.userId)}</span>
-                                <span className="font-semibold text-sm text-slate-700 dark:text-slate-200 shrink-0">{fmtDollars(s.cost)}</span>
-                              </div>
-                              <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-                                <span>Turns: <span className="text-slate-700 dark:text-slate-300">{fmt(s.turns)}</span></span>
-                                <span>In tokens: <span className="text-slate-700 dark:text-slate-300">{fmt(s.billedPromptTokens)}</span></span>
-                                <span>Out tokens: <span className="text-slate-700 dark:text-slate-300">{fmt(s.completionTokens)}</span></span>
-                                <span>In cost: <span className="text-slate-700 dark:text-slate-300">{fmtDollars(inCost)}</span></span>
-                                <span>Out cost: <span className="text-slate-700 dark:text-slate-300">{fmtDollars(outCost)}</span></span>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      {/* Desktop: table */}
-                      <div className="hidden sm:block overflow-x-auto">
-                        <table className="w-full text-sm">
-                          <thead>
-                            <tr className="text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide border-b border-slate-200 dark:border-slate-700">
-                              <th className="px-4 sm:px-6 py-3">User</th>
-                              <th className="px-4 sm:px-6 py-3">Type</th>
-                              <th className="px-4 sm:px-6 py-3 text-right">Turns</th>
-                              <th className="px-4 sm:px-6 py-3 text-right">Billed In Tokens</th>
-                              <th className="px-4 sm:px-6 py-3 text-right">Out Tokens</th>
-                              <th className="px-4 sm:px-6 py-3 text-right">In Cost</th>
-                              <th className="px-4 sm:px-6 py-3 text-right">Out Cost</th>
-                              <th className="px-4 sm:px-6 py-3 text-right">Total</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100 dark:divide-slate-700/50">
-                            {sessions.map((s, i) => {
-                              const inCost  = s.billedPromptTokens * 0.000003;
-                              const outCost = s.completionTokens * 0.000012;
-                              return (
-                                <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-700/30">
-                                  <td className="px-4 sm:px-6 py-3 font-mono text-xs text-slate-600 dark:text-slate-300 max-w-[160px] truncate">{s.userEmail || truncateId(s.userId)}</td>
-                                  <td className="px-4 sm:px-6 py-3 text-slate-600 dark:text-slate-300 text-xs">{s.examType}</td>
-                                  <td className="px-4 sm:px-6 py-3 text-right text-slate-600 dark:text-slate-300">{fmt(s.turns)}</td>
-                                  <td className="px-4 sm:px-6 py-3 text-right text-slate-600 dark:text-slate-300">{fmt(s.billedPromptTokens)}</td>
-                                  <td className="px-4 sm:px-6 py-3 text-right text-slate-600 dark:text-slate-300">{fmt(s.completionTokens)}</td>
-                                  <td className="px-4 sm:px-6 py-3 text-right text-slate-500 dark:text-slate-400 text-xs">{fmtDollars(inCost)}</td>
-                                  <td className="px-4 sm:px-6 py-3 text-right text-slate-500 dark:text-slate-400 text-xs">{fmtDollars(outCost)}</td>
-                                  <td className="px-4 sm:px-6 py-3 text-right font-medium text-slate-700 dark:text-slate-200">{fmtDollars(s.cost)}</td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                          <tfoot>
-                            <tr className="border-t-2 border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-700/30 text-xs font-bold text-slate-600 dark:text-slate-300">
-                              <td className="px-4 sm:px-6 py-2" colSpan={2}>Totals ({sessions.length})</td>
-                              <td className="px-4 sm:px-6 py-2 text-right">{fmt(sessions.reduce((a, s) => a + s.turns, 0))}</td>
-                              <td className="px-4 sm:px-6 py-2 text-right">{fmt(sessions.reduce((a, s) => a + s.billedPromptTokens, 0))}</td>
-                              <td className="px-4 sm:px-6 py-2 text-right">{fmt(sessions.reduce((a, s) => a + s.completionTokens, 0))}</td>
-                              <td className="px-4 sm:px-6 py-2 text-right">{fmtDollars(sessions.reduce((a, s) => a + s.billedPromptTokens * 0.000003, 0))}</td>
-                              <td className="px-4 sm:px-6 py-2 text-right">{fmtDollars(sessions.reduce((a, s) => a + s.completionTokens * 0.000012, 0))}</td>
-                              <td className="px-4 sm:px-6 py-2 text-right">{fmtDollars(sessions.reduce((a, s) => a + s.cost, 0))}</td>
-                            </tr>
-                          </tfoot>
-                        </table>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
             </>}
 
             {/* ══ USERS TAB ══ */}
@@ -1084,7 +951,8 @@ export function OwnerDashboard() {
                         <tr className="text-left text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide border-b border-slate-200 dark:border-slate-700">
                           <th className="px-3 sm:px-6 py-3">User</th>
                           <SortTh col="speakingSessions" label="Sessions" />
-                          <SortTh col="speakingCost"     label="Speak $"  className="hidden sm:table-cell" />
+                          <SortTh col="speakingCost"     label="Live $"  className="hidden sm:table-cell" />
+                          <SortTh col="transcriptionCost" label="Transcr. $" className="hidden md:table-cell" />
                           <SortTh col="oralEvals"        label="Oral"     className="hidden md:table-cell" />
                           <SortTh col="oralEvalCost"     label="Oral $"   className="hidden md:table-cell" />
                           <SortTh col="writtenEvals"     label="Written"  className="hidden md:table-cell" />
@@ -1114,6 +982,7 @@ export function OwnerDashboard() {
                             </td>
                             <td className="px-3 sm:px-6 py-3 text-right text-slate-600 dark:text-slate-300">{fmt(u.speakingSessions)}</td>
                             <td className="px-3 sm:px-6 py-3 text-right text-slate-600 dark:text-slate-300 hidden sm:table-cell">{fmtDollars(u.speakingCost)}</td>
+                            <td className="px-3 sm:px-6 py-3 text-right text-slate-600 dark:text-slate-300 hidden md:table-cell">{fmtDollars(u.transcriptionCost)}</td>
                             <td className="px-3 sm:px-6 py-3 text-right text-slate-600 dark:text-slate-300 hidden md:table-cell">{fmt(u.oralEvals)}</td>
                             <td className="px-3 sm:px-6 py-3 text-right text-slate-600 dark:text-slate-300 hidden md:table-cell">{fmtDollars(u.oralEvalCost)}</td>
                             <td className="px-3 sm:px-6 py-3 text-right text-slate-600 dark:text-slate-300 hidden md:table-cell">{fmt(u.writtenEvals)}</td>
@@ -1130,6 +999,7 @@ export function OwnerDashboard() {
                           <td className="px-3 sm:px-6 py-2">Totals ({sortedUsers.length})</td>
                           <td className="px-3 sm:px-6 py-2 text-right">{fmt(userTotals.speakingSessions)}</td>
                           <td className="px-3 sm:px-6 py-2 text-right hidden sm:table-cell">{fmtDollars(userTotals.speakingCost)}</td>
+                          <td className="px-3 sm:px-6 py-2 text-right hidden md:table-cell">{fmtDollars(userTotals.transcriptionCost)}</td>
                           <td className="px-3 sm:px-6 py-2 text-right hidden md:table-cell">{fmt(userTotals.oralEvals)}</td>
                           <td className="px-3 sm:px-6 py-2 text-right hidden md:table-cell">{fmtDollars(userTotals.oralEvalCost)}</td>
                           <td className="px-3 sm:px-6 py-2 text-right hidden md:table-cell">{fmt(userTotals.writtenEvals)}</td>
@@ -1157,7 +1027,7 @@ export function OwnerDashboard() {
       {selectedUser && (
         <UserDetailModal
           user={selectedUser}
-          sessions={sessions}
+          dateRange={dateRange}
           onClose={() => setSelectedUser(null)}
         />
       )}

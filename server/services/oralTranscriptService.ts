@@ -18,8 +18,8 @@ export interface ResolvedOralTranscript {
 
 type OralAudioJob = Pick<
   EvaluationJobData,
-  'audioBlob' | 'recordingUrl' | 'userId' | 'liveTranscript' | 'fluencyAnalysis'
->;
+  'audioBlob' | 'recordingUrl' | 'userId' | 'liveTranscript' | 'fluencyAnalysis' | 'sessionId'
+> & { mode?: string };
 
 async function loadAudio(job: OralAudioJob): Promise<{ audio: Buffer; mimeType: string }> {
   if (job.audioBlob) {
@@ -47,7 +47,11 @@ export async function resolveOralTranscript(job: OralAudioJob): Promise<Resolved
   const { audio, mimeType } = await loadAudio(job);
 
   try {
-    const result = await transcribeRecording(audio, mimeType, job.userId);
+    const result = await transcribeRecording(audio, mimeType, {
+      userId: job.userId,
+      sessionId: job.sessionId,
+      mode: job.mode,
+    });
     transcript = result.transcript.trim();
     fluencyAnalysis = result.fluency_analysis ?? job.fluencyAnalysis;
   } catch (err) {

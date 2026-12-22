@@ -10,6 +10,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { requireAuth } from '../middleware/auth';
 import { transcribeRecording } from '../services/transcriptionService';
+import { cleanMode, cleanSessionId } from '../services/aiUsageEventService';
 
 const router = Router();
 
@@ -25,7 +26,13 @@ router.post('/', requireAuth, upload.single('audio'), async (req, res) => {
       return res.status(400).json({ error: 'No audio file provided' });
     }
 
-    return res.json(await transcribeRecording(req.file.buffer, req.file.mimetype, req.userId));
+    return res.json(
+      await transcribeRecording(req.file.buffer, req.file.mimetype, {
+        userId: req.userId,
+        sessionId: cleanSessionId(req.body?.sessionId),
+        mode: cleanMode(req.body?.mode),
+      })
+    );
   } catch (err: any) {
     console.error('[transcribe] error:', err);
     return res.status(500).json({ error: err?.message || 'Transcription failed' });

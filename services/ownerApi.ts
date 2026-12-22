@@ -64,14 +64,16 @@ export interface OwnerStats {
     mockExams: number;
   };
   cost: {
+    /** Live conversations */
     speaking: number;
+    transcription: number;
     oralEval: number;
     writtenEval: number;
     /** Gemini daily ritual deck generation */
     dailyRitual: number;
     /** Guided writing on-demand feedback */
     guidedWriting: number;
-    /** Assignment titles and any legacy events without a split source */
+    /** Assignment titles and anything else */
     otherAi: number;
     total: number;
   };
@@ -87,6 +89,7 @@ export interface ActivityChart {
 export interface CostBreakdown {
   labels: string[];
   speaking: number[];
+  transcription: number[];
   oralEval: number[];
   writtenEval: number[];
   dailyRitual: number[];
@@ -104,17 +107,46 @@ export interface SessionHealth {
   totalCostThisMonth: number;
 }
 
-export interface RecentSession {
-  userId: string;
+export type SessionMode = 'partA' | 'partB' | 'full';
+
+export interface SessionCost {
+  sessionId: string;
+  userId: string | null;
   userEmail: string;
-  examType: string;
+  module: 'oralExpression' | 'writtenExpression';
+  mode: SessionMode;
   startedAt: string;
   duration: number;
   status: string;
-  cost: number;
-  billedPromptTokens: number;
-  completionTokens: number;
+  liveCostA: number;
+  liveCostB: number;
+  transcriptionCost: number;
+  gradingCost: number;
+  totalCost: number;
   turns: number;
+  liveInputTokens: number;
+  liveOutputTokens: number;
+  hasLive: boolean;
+  graded: boolean;
+  /** False for sessions from before per-session tracking: only the live cost is known */
+  fullyTracked: boolean;
+}
+
+export interface SessionAverage {
+  module: SessionCost['module'];
+  mode: SessionMode;
+  sessions: number;
+  live: number;
+  transcription: number;
+  grading: number;
+  total: number;
+}
+
+export interface SessionCosts {
+  /** Sessions in the range; `sessions` holds only the most recent */
+  total: number;
+  averages: SessionAverage[];
+  sessions: SessionCost[];
 }
 
 export interface UserCost {
@@ -127,6 +159,8 @@ export interface UserCost {
   isPayingSubscriber: boolean;
   speakingSessions: number;
   speakingCost: number;
+  transcriptions: number;
+  transcriptionCost: number;
   oralEvals: number;
   oralEvalCost: number;
   writtenEvals: number;
@@ -186,20 +220,16 @@ export async function fetchUserCosts(
   return authenticatedFetchJSON<UserCost[]>(`${API_BASE}/user-costs?${q}`, { getToken });
 }
 
-export async function fetchRecentSessions(
+export async function fetchSessionCosts(
   getToken: () => Promise<string | null>,
-  limit: number,
-  startDate?: string,
-  endDate?: string
-): Promise<RecentSession[]> {
-  const params = new URLSearchParams({ limit: String(limit) });
-  if (startDate && endDate) {
-    const range = new URLSearchParams(buildOwnerDateRangeQuery(startDate, endDate));
-    range.forEach((v, k) => params.set(k, v));
-  }
-  return authenticatedFetchJSON<RecentSession[]>(`${API_BASE}/recent-sessions?${params}`, {
-    getToken,
-  });
+  startDate: string,
+  endDate: string,
+  options: { limit?: number; userId?: string } = {}
+): Promise<SessionCosts> {
+  const params = new URLSearchParams(buildOwnerDateRangeQuery(startDate, endDate));
+  params.set('limit', String(options.limit ?? 50));
+  if (options.userId) params.set('userId', options.userId);
+  return authenticatedFetchJSON<SessionCosts>(`${API_BASE}/session-costs?${params}`, { getToken });
 }
 
 export interface GeminiUsage {

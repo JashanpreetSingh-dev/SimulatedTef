@@ -11,6 +11,7 @@
 
 import { connectDB } from '../db/connection';
 import { sendOwnerAlert } from './ownerAlertService';
+import { billableOutputTokens, computeTextCostUsd } from './geminiPricing';
 
 export type AiUsageSource =
   | 'assignmentTitle'
@@ -19,6 +20,31 @@ export type AiUsageSource =
   | 'oralLive'      // Gemini Live WebSocket session (oral exam)
   | 'transcribe'    // Post-exam / recheck audio transcription
   | 'evaluation';   // BullMQ evaluation worker
+
+/** What a call was for, so its cost can be attributed to a user and an exam session. */
+export interface AiUsageContext {
+  userId?: string | null;
+  /** Shared by every AI call of one exam: live conversation, transcription and grading. */
+  sessionId?: string;
+  module?: 'oralExpression' | 'writtenExpression';
+  mode?: string;
+  /** Section being spoken, for live calls. */
+  part?: 'A' | 'B';
+}
+
+/** Session ids arrive from the browser; anything malformed is dropped. */
+export function cleanSessionId(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[\w-]{1,64}$/.test(value) ? value : undefined;
+}
+
+export function cleanMode(value: unknown): 'partA' | 'partB' | 'full' | undefined {
+  return value === 'partA' || value === 'partB' || value === 'full' ? value : undefined;
+}
+
+/** Only the fields that are set, so older-style events stay distinguishable. */
+function contextFields({ sessionId, module, mode, part }: AiUsageContext) {
+  return { ...(sessionId && { sessionId }), ...(module && { module }), ...(mode && { mode }), ...(part && { part }) };
+}
 
 /**
  * Models the server is ever supposed to use. Anything else triggers an alert.
@@ -36,20 +62,12 @@ export const ALLOWED_MODELS: ReadonlySet<string> = new Set([
   'gemini-2.5-flash-image',
 ]);
 
-/** Gemini 2.5 Flash text pricing */
-const FLASH_TEXT_PROMPT_PER_TOKEN = 0.0000003;      // $0.30 / 1M
-const FLASH_TEXT_COMPLETION_PER_TOKEN = 0.0000025;  // $2.50 / 1M
-
-export function computeFlashTextCostUsd(promptTokens: number, completionTokens: number): number {
-  return promptTokens * FLASH_TEXT_PROMPT_PER_TOKEN + completionTokens * FLASH_TEXT_COMPLETION_PER_TOKEN;
-}
-
 export function extractGeminiTextUsage(response: unknown): { promptTokens: number; completionTokens: number } {
-  const r = response as { usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } };
+  const r = response as { usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number } };
   const u = r?.usageMetadata;
   return {
     promptTokens: u?.promptTokenCount ?? 0,
-    completionTokens: u?.candidatesTokenCount ?? 0,
+    completionTokens: billableOutputTokens(u),
   };
 }
 
@@ -89,11 +107,10 @@ export async function recordAiUsageFromGeminiResponse(params: {
   source: AiUsageSource;
   model: string;
   response: unknown;
-  userId?: string | null;
-}): Promise<void> {
+} & AiUsageContext): Promise<void> {
   const { source, model, response, userId } = params;
   const { promptTokens, completionTokens } = extractGeminiTextUsage(response);
-  const costUsd = computeFlashTextCostUsd(promptTokens, completionTokens);
+  const costUsd = computeTextCostUsd(model, promptTokens, completionTokens);
   const suspicious = !ALLOWED_MODELS.has(model);
 
   maybeAlertOnModel(model, source, userId);
@@ -104,6 +121,7 @@ export async function recordAiUsageFromGeminiResponse(params: {
       source,
       model,
       userId: userId ?? null,
+      ...contextFields(params),
       promptTokens,
       completionTokens,
       costUsd,
@@ -125,10 +143,9 @@ export async function recordAiUsageDirect(params: {
   promptTokens: number;
   completionTokens: number;
   costUsd?: number;
-  userId?: string | null;
-}): Promise<void> {
+} & AiUsageContext): Promise<void> {
   const { source, model, promptTokens, completionTokens, userId } = params;
-  const costUsd = params.costUsd ?? computeFlashTextCostUsd(promptTokens, completionTokens);
+  const costUsd = params.costUsd ?? computeTextCostUsd(model, promptTokens, completionTokens);
   const suspicious = !ALLOWED_MODELS.has(model);
 
   maybeAlertOnModel(model, source, userId);
@@ -139,6 +156,7 @@ export async function recordAiUsageDirect(params: {
       source,
       model,
       userId: userId ?? null,
+      ...contextFields(params),
       promptTokens,
       completionTokens,
       costUsd,
