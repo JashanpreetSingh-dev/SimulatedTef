@@ -8,7 +8,7 @@ import { persistenceService } from '../services/persistence';
 import { evaluationJobService } from '../services/evaluationJobService';
 import {
   appendDiarizedTurn,
-  transcriptUserLinesOnly,
+  countQuestionMarkers,
 } from '../services/oralEvaluationContract';
 import { LoadingResult } from './LoadingResult';
 import { conversationLogService } from '../services/conversationLogService';
@@ -1105,7 +1105,8 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
       console.log('✅ Ready for Part B - user can click mic to start');
       // Part A chunks are now saved in recordedChunksPartARef, Part B will start fresh
     } else {
-      // Stop session immediately
+      // Stop the recorder before stopSession() does, so the final chunk can be awaited below
+      const recorderStopped = stopMediaRecorderAndWait();
       stopSession();
       
       // Create placeholder result with loading flag and immediately redirect
@@ -1134,6 +1135,7 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
         },
         taskReferences: {},
         isLoading: true,
+        evaluationProgress: 0,
         taskPartA: scenario.officialTasks.partA,
         taskPartB: scenario.officialTasks.partB,
       };
@@ -1154,39 +1156,7 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
         let fluencyAnalysis: any | null = null; // Optional fluency metrics derived from audio
         let wavBlob: Blob | null = null;
         
-        // Stop the MediaRecorder if it's still recording
-        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-          try {
-            // Wait for MediaRecorder to finish processing
-            const stopPromise = new Promise<void>((resolve) => {
-              if (mediaRecorderRef.current) {
-                // Store original handler if it exists
-                const originalHandler = mediaRecorderRef.current.onstop;
-                
-                // Set new handler that calls both original and our resolve
-                mediaRecorderRef.current.onstop = () => {
-                  if (originalHandler) {
-                    originalHandler.call(mediaRecorderRef.current);
-                  }
-                  console.log('🛑 MediaRecorder stopped, chunks:', recordedChunksRef.current.length);
-                  resolve();
-                };
-                
-                mediaRecorderRef.current.stop();
-              } else {
-                resolve();
-              }
-            });
-            
-            // Wait for stop event or timeout after 2 seconds
-            await Promise.race([
-              stopPromise,
-              new Promise(resolve => setTimeout(resolve, 2000))
-            ]);
-          } catch (e) {
-            console.error('Error stopping MediaRecorder:', e);
-          }
-        }
+        await recorderStopped;
         
         // Removed 300ms delay - chunks are available immediately after stop event
         
@@ -1252,7 +1222,9 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
         let fluencyFromRecording: Record<string, unknown> | undefined;
         let usedRecordingTranscribe = false;
 
-        if (wavBlob && wavBlob.size > 0) {
+        // The worker transcribes the uploaded recording. Only when the upload failed do we
+        // transcribe here, since the worker then has no audio to work from.
+        if (!recordingId && wavBlob && wavBlob.size > 0) {
           try {
             console.log('🎤 Transcribing recording for evaluation (recheck-quality path)...');
             const tx = await geminiService.transcribeAudio(wavBlob, getToken);
@@ -1272,7 +1244,7 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
           }
         }
 
-        if (!evalTranscript) {
+        if (!recordingId && !evalTranscript) {
           evalTranscript = liveTranscriptFallback;
           fluencyFromRecording = undefined;
           if (!evalTranscript) {
@@ -1282,18 +1254,13 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
 
         console.log('📝 Submitting oral evaluation job:', {
           audioBlobSize: wavBlob?.size || 0,
-          evalSource: usedRecordingTranscribe ? 'transcribeAudio' : 'liveFallback',
+          evalSource: recordingId ? 'worker' : usedRecordingTranscribe ? 'transcribeAudio' : 'liveFallback',
           transcriptLength: evalTranscript.length,
           preview: evalTranscript.substring(0, 200) + (evalTranscript.length > 200 ? '...' : '')
         });
 
-        const userOnlyForQuestions = transcriptUserLinesOnly(evalTranscript);
-        const questionCount =
-          (userOnlyForQuestions.match(/\?/g) || []).length +
-          (userOnlyForQuestions.match(
-            /\b(combien|comment|où|quand|qui|quoi|pourquoi|quel|quelle|quels|quelles)\b/gi
-          ) || []).length;
-        
+        const questionCount = countQuestionMarkers(evalTranscript);
+
         // Submit evaluation job to queue (non-blocking)
         const eo2RemainingSeconds =
           (scenario.mode === 'partB' || scenario.mode === 'full') && currentPart === 'B'
@@ -1310,7 +1277,7 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
           evalTranscript || undefined,
           scenario.officialTasks.partA.id,
           scenario.officialTasks.partA.time_limit_sec + (scenario.officialTasks.partB?.time_limit_sec || 0),
-          questionCount > 0 ? questionCount : undefined,
+          questionCount,
           recordingId,
           scenario.mode,
           scenario.title,
@@ -1323,7 +1290,8 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
           undefined,
           mockExamId,
           module as 'oralExpression' | undefined,
-          undefined
+          undefined,
+          liveTranscriptFallback || undefined
         );
         
         console.log('📋 Evaluation job submitted:', jobId);
@@ -1373,6 +1341,7 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
           },
           taskReferences: {},
           isLoading: true,
+          evaluationProgress: 0,
           ...(mockExamId && { mockExamId }),
           taskPartA: scenario.officialTasks.partA,
           taskPartB: scenario.officialTasks.partB,
@@ -1388,6 +1357,7 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
             getToken,
             (progress) => {
               console.log(`📊 Job ${jobId} progress: ${progress}%`);
+              onFinish({ ...placeholderResult, evaluationProgress: progress });
             }
           );
           

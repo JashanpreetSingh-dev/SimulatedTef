@@ -60,6 +60,19 @@ export function transcriptUserLinesOnly(transcript: string): string {
 }
 
 /**
+ * Estimate how many questions the candidate asked. Undefined when none were found.
+ */
+export function countQuestionMarkers(transcript: string): number | undefined {
+  const userLines = transcriptUserLinesOnly(transcript);
+  const count =
+    (userLines.match(/\?/g) || []).length +
+    (userLines.match(
+      /\b(combien|comment|où|quand|qui|quoi|pourquoi|quel|quelle|quels|quelles)\b/gi
+    ) || []).length;
+  return count > 0 ? count : undefined;
+}
+
+/**
  * True if the Live-assembled transcript is good enough to evaluate without worker audio transcription.
  */
 export function oralTranscriptPassesContract(

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { SavedResult } from '../types';
 import { useUsage } from './useUsage';
@@ -36,6 +36,8 @@ export const useExamResult = (options: UseExamResultOptions = {}) => {
 
   // Keep isLoading for backward compatibility
   const [isLoading, setIsLoading] = useState(false);
+  // startLoading() arms a new timeout on every call, so call it once per evaluation
+  const loadingStartedRef = useRef(false);
 
   const handleResult = useCallback((savedResult: SavedResult) => {
     setResult(savedResult);
@@ -43,11 +45,15 @@ export const useExamResult = (options: UseExamResultOptions = {}) => {
     if (savedResult.isLoading) {
       // Result is still loading - show loading state
       setIsLoading(true);
-      hookStartLoading('Evaluating result...');
+      if (!loadingStartedRef.current) {
+        loadingStartedRef.current = true;
+        hookStartLoading('Evaluating result...');
+      }
       return;
     }
 
     // Result is complete
+    loadingStartedRef.current = false;
     setIsLoading(false);
     hookStopLoading(true);
 
@@ -86,6 +92,7 @@ export const useExamResult = (options: UseExamResultOptions = {}) => {
   }, [navigate, onSuccess, onError, autoNavigate, sessionId, completeSession]);
 
   const handleError = useCallback((error: Error | string) => {
+    loadingStartedRef.current = false;
     setIsLoading(false);
     const errorObj = error instanceof Error ? error : new Error(error);
     hookStopLoading(false, errorObj);
@@ -96,6 +103,7 @@ export const useExamResult = (options: UseExamResultOptions = {}) => {
 
   const clearResult = useCallback(() => {
     setResult(null);
+    loadingStartedRef.current = false;
     setIsLoading(false);
     hookStopLoading(true);
   }, [hookStopLoading]);

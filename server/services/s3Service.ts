@@ -94,6 +94,20 @@ export async function getPresignedUrl(
   return url;
 }
 
+/** Download a file from S3. */
+export async function downloadFile(key: string): Promise<Buffer> {
+  const bucket = getBucket();
+  if (!bucket) {
+    throw new Error('AWS_S3_BUCKET environment variable is not set');
+  }
+
+  const response = await getS3Client().send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+  if (!response.Body) {
+    throw new Error(`S3 object has no body: ${key}`);
+  }
+  return Buffer.from(await response.Body.transformToByteArray());
+}
+
 /**
  * Delete an audio file from S3
  * @param key - S3 object key to delete
@@ -151,6 +165,7 @@ export const s3Service = {
   isS3Configured,
   uploadFile,
   uploadAudio,
+  downloadFile,
   getPresignedUrl,
   deleteAudio,
   generateRecordingKey,

@@ -241,7 +241,7 @@ export function ExamView() {
   if (isLoading) {
     return (
       <DashboardLayout>
-        <LoadingResult />
+        <LoadingResult progress={result?.evaluationProgress} />
       </DashboardLayout>
     );
   }

@@ -7,6 +7,7 @@ import { connection, redis } from '../config/redis';
 import { EvaluationJobData, EvaluationJobResult } from '../jobs/jobTypes';
 import { evaluateResponse } from '../services/geminiEvaluation';
 import { resultsService } from '../services/resultsService';
+import { resolveOralTranscript } from '../services/oralTranscriptService';
 import * as taskService from '../services/taskService';
 import { generateTaskId, TaskType } from '../../types/task';
 import { SavedResult, OralExpressionData, WrittenExpressionData } from '../../types';
@@ -79,7 +80,7 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
         audioBlob,
         scenarioId,
         timeLimitSec,
-        questionCount,
+        questionCount: providedQuestionCount,
         userId,
         recordingId,
         mode,
@@ -90,12 +91,9 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
         fluencyAnalysis: providedFluencyAnalysis,
       } = job.data;
 
-      // Accumulate AI token usage across all generateContent calls in this job
-      // Transcription (audio input) and evaluation (text input) are billed at different rates:
-      //   gemini-2.5-flash audio input:  $1.00 / 1M tokens
+      // Tokens for the grading call. Transcription usage is recorded in aiUsageEvents by transcriptionService.
       //   gemini-2.5-flash text input:   $0.30 / 1M tokens
       //   gemini-2.5-flash text output:  $2.50 / 1M tokens
-      let transcriptionPromptTokens = 0;  // audio tokens from transcription step
       let evalPromptTokens = 0;           // text tokens from evaluation step
       let totalCompletionTokens = 0;
 
@@ -112,9 +110,10 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
         let transcript =
           typeof providedTranscript === 'string' ? providedTranscript.trim() : '';
         let fluencyAnalysis = providedFluencyAnalysis;
+        let questionCount = providedQuestionCount;
 
         const needsAudioTranscribe =
-          section === 'OralExpression' && Boolean(audioBlob) && !transcript;
+          section === 'OralExpression' && !transcript && Boolean(audioBlob || recordingId);
 
         if (section === 'OralExpression' && transcript && !needsAudioTranscribe) {
           await safeUpdateProgress(job, 28);
@@ -124,108 +123,21 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
           );
         }
 
-        // For OralExpression: transcribe audio if audioBlob is provided and transcript is not
         if (needsAudioTranscribe) {
           await safeUpdateProgress(job, 15); // 15% - Transcribing
           await safePublish(channel, JSON.stringify({ status: 'active', progress: 15 }));
 
-          console.log(`Transcribing audio for job ${job.id}...`);
-          
-          // Extract base64 data (remove data:audio/wav;base64, prefix if present)
-          const base64Data = audioBlob.split(',')[1] || audioBlob;
-          
-          // Directly call Gemini API with base64 (bypass blobToBase64 which uses FileReader)
-          // This is more efficient in Node.js since we already have base64
-          const { GoogleGenAI, Type } = await import('@google/genai');
-          const apiKey = process.env.GEMINI_API_KEY;
-          if (!apiKey) {
-            throw new Error('GEMINI_API_KEY not found in environment');
-          }
-          const ai = new GoogleGenAI({ apiKey: apiKey.trim() });
-          
-          const response = await (ai as any).models.generateContent({
-            model: "gemini-2.5-flash",
-            contents: [{
-              parts: [{
-                inlineData: {
-                  mimeType: "audio/wav",
-                  data: base64Data
-                }
-              }, {
-                text: [
-                  "Transcribe this TEF Canada oral exam audio. First voice = CANDIDATE (label \"User:\"). Second voice = EXAMINER (label \"Examiner:\").",
-                  "",
-                  "Tasks:",
-                  "1) Diarize speakers, produce clean French transcript with natural spacing.",
-                  "2) Prefix each utterance with \"User:\" or \"Examiner:\".",
-                  "3) Retain both speakers' contributions.",
-                  "4) Analyze User's speech for fluency: hesitations, fillers, pauses, self-corrections.",
-                  "",
-                  "Return ONLY valid JSON:",
-                  "{",
-                  "  \"transcript\": string,  // diarized dialogue: 'User: ...' and 'Examiner: ...'",
-                  "  \"fluency_analysis\": {",
-                  "    \"hesitation_rate\": \"low\"|\"medium\"|\"high\",",
-                  "    \"filler_words_per_min\": number,",
-                  "    \"average_pause_seconds\": number,",
-                  "    \"self_corrections\": number,",
-                  "    \"fluency_comment\": string",
-                  "  }",
-                  "}"
-                ].join("\n")
-              }]
-            }],
-            config: {
-              responseMimeType: "application/json",
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  transcript: { type: Type.STRING },
-                  fluency_analysis: {
-                    type: Type.OBJECT,
-                    properties: {
-                      hesitation_rate: { type: Type.STRING },
-                      filler_words_per_min: { type: Type.NUMBER },
-                      average_pause_seconds: { type: Type.NUMBER },
-                      self_corrections: { type: Type.NUMBER },
-                      fluency_comment: { type: Type.STRING },
-                    },
-                  },
-                },
-              },
-            }
-          });
+          ({ transcript, fluencyAnalysis, questionCount } = await resolveOralTranscript(job.data));
 
-          // Capture token usage from transcription call (audio input rate applies)
-          const transcriptionUsage = (response as any).usageMetadata;
-          if (transcriptionUsage) {
-            transcriptionPromptTokens += transcriptionUsage.promptTokenCount ?? 0;
-            totalCompletionTokens += transcriptionUsage.candidatesTokenCount ?? 0;
-          }
+          // Keep the transcript on the job so a retry after a grading failure doesn't transcribe again
+          await job
+            .updateData({ ...job.data, transcript, fluencyAnalysis, questionCount, audioBlob: undefined })
+            .catch((err) => console.warn(`Could not store transcript on job ${job.id}:`, err.message));
 
-          let parsed: any;
-          try {
-            parsed = response.text ? JSON.parse(response.text) : {};
-          } catch (e) {
-            console.error('❌ Failed to parse transcription JSON:', e);
-            throw new Error('Failed to parse transcription response');
-          }
-
-          const transcriptionResult = {
-            transcript: (parsed?.transcript ?? '').toString().trim(),
-            fluency_analysis: parsed?.fluency_analysis && typeof parsed.fluency_analysis === 'object'
-              ? parsed.fluency_analysis
-              : undefined,
-          };
-          transcript = transcriptionResult.transcript || '';
-          fluencyAnalysis = transcriptionResult.fluency_analysis || providedFluencyAnalysis;
-          
-          console.log(`✅ Transcription completed for job ${job.id}, transcript length: ${transcript.length}`);
-          
           await safeUpdateProgress(job, 30); // 30% - Transcription complete
           await safePublish(channel, JSON.stringify({ status: 'active', progress: 30 }));
         } else if (!transcript) {
-          throw new Error('Either transcript or audioBlob must be provided');
+          throw new Error('Either transcript, audioBlob or recordingId must be provided');
         }
 
         // Call Gemini API for evaluation (this is the slow part)
@@ -325,14 +237,13 @@ export function startWorker(): Worker<EvaluationJobData, EvaluationJobResult> {
           transcript,
           ...(job.data.mockExamId && { mockExamId: job.data.mockExamId }),
           // AI cost tracking (Gemini 2.5 Flash)
-          // Audio input (transcription): $1.00/1M — text input (eval): $0.30/1M — output: $2.50/1M
+          // Text input (eval): $0.30/1M — output: $2.50/1M
           aiTokens: {
-            transcriptionPrompt: transcriptionPromptTokens,
+            transcriptionPrompt: 0,
             evalPrompt: evalPromptTokens,
             completion: totalCompletionTokens,
           },
           aiCost:
-            (transcriptionPromptTokens * 0.000001) +   // $1.00/1M audio input
             (evalPromptTokens * 0.00000030) +           // $0.30/1M text input
             (totalCompletionTokens * 0.00000250),       // $2.50/1M text output
         };

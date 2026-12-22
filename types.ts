@@ -408,6 +408,7 @@ export interface SavedResult extends MongoDocument {
   recordingId?: string;
   transcript?: string;
   isLoading?: boolean; // Flag to indicate if evaluation is still in progress
+  evaluationProgress?: number; // 0-100 while isLoading; client-side only
   
   // AI cost tracking
   aiCost?: number; // Total AI cost in USD for this evaluation
