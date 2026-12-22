@@ -6,6 +6,8 @@ import { Request, Response } from 'express';
 import { evaluationQueue } from '../jobs/evaluationQueue';
 import { EvaluationJobData } from '../jobs/jobTypes';
 import { resultsService } from '../services/resultsService';
+import { recordingsService } from '../services/recordingsService';
+import { s3Service } from '../services/s3Service';
 import { userUsageService } from '../services/userUsageService';
 import { asyncHandler } from '../middleware/errorHandler';
 
@@ -20,6 +22,7 @@ export const evaluationController = {
       prompt,
       transcript,
       audioBlob, // New: base64 encoded audio blob for OralExpression
+      liveTranscript,
       scenarioId,
       timeLimitSec,
       questionCount,
@@ -40,7 +43,7 @@ export const evaluationController = {
       typeof transcript === 'string' ? transcript.trim() : '';
 
     // Validate required fields
-    // For OralExpression: either transcript OR audioBlob must be provided
+    // For OralExpression: transcript, audioBlob or recordingId must be provided
     // For WrittenExpression: transcript is required
     if (!section || !prompt || scenarioId === undefined || scenarioId === null || timeLimitSec === undefined || timeLimitSec === null) {
       return res.status(400).json({
@@ -54,9 +57,9 @@ export const evaluationController = {
       });
     }
 
-    if (section === 'OralExpression' && !transcriptTrimmed && !audioBlob) {
+    if (section === 'OralExpression' && !transcriptTrimmed && !audioBlob && !recordingId) {
       return res.status(400).json({
-        error: 'Missing required field: either transcript or audioBlob must be provided for OralExpression',
+        error: 'Missing required field: transcript, audioBlob or recordingId must be provided for OralExpression',
       });
     }
 
@@ -80,6 +83,16 @@ export const evaluationController = {
       }
     }
 
+    // The worker transcribes the recording when no transcript was sent
+    let recordingUrl: string | undefined;
+    if (section === 'OralExpression' && !transcriptTrimmed && !audioBlob) {
+      const recording = await recordingsService.findById(recordingId, req.userId || '');
+      if (!recording) {
+        return res.status(404).json({ error: 'Recording not found' });
+      }
+      recordingUrl = await s3Service.getPresignedUrl(recording.s3Key);
+    }
+
     // Add job to queue (FIFO - first in, first out for fairness)
     const job = await evaluationQueue.add(
       'evaluate',
@@ -88,6 +101,8 @@ export const evaluationController = {
         prompt,
         transcript: transcriptTrimmed || undefined,
         audioBlob,
+        recordingUrl,
+        liveTranscript,
         scenarioId,
         timeLimitSec,
         questionCount,

@@ -72,7 +72,7 @@ export const ExamSimulator: React.FC = () => {
   if (evaluation) {
     // Show loading state if evaluation is still in progress
     if (isLoading) {
-      return <LoadingResult />;
+      return <LoadingResult progress={evaluation.evaluationProgress} />;
     }
     
     // Extract evaluation data from SavedResult

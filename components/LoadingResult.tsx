@@ -18,6 +18,14 @@ interface LoadingResultProps {
   onProgressUpdate?: (progress: number) => void; // Callback to receive progress updates
 }
 
+/** Oral step (audio, transcription, evaluation, saving) for the progress the worker reports. */
+function oralStepForProgress(progress: number): number {
+  if (progress >= 80) return 3;
+  if (progress >= 28) return 2;
+  if (progress >= 15) return 1;
+  return 0;
+}
+
 export const LoadingResult: React.FC<LoadingResultProps> = ({ 
   steps: externalSteps, 
   type = 'oral',
@@ -91,9 +99,13 @@ export const LoadingResult: React.FC<LoadingResultProps> = ({
     }
   }, [externalProgress, updateProgress, onProgressUpdate]);
 
-  // Auto-progress through steps (simulated if no external steps provided)
+  // Follow real progress when available, otherwise simulate steps on a timer
+  const progressStep =
+    type === 'oral' && externalProgress !== undefined ? oralStepForProgress(externalProgress) : undefined;
   useEffect(() => {
-    if (!externalSteps) {
+    if (progressStep !== undefined) {
+      setCurrentStep(progressStep);
+    } else if (!externalSteps) {
       // Start at first step
       setCurrentStep(0);
       
@@ -114,7 +126,7 @@ export const LoadingResult: React.FC<LoadingResultProps> = ({
       const firstIncomplete = steps.findIndex(s => !s.completed);
       setCurrentStep(firstIncomplete >= 0 ? firstIncomplete : steps.length - 1);
     }
-  }, [externalSteps]); // Removed 'steps' from dependencies to prevent reset
+  }, [externalSteps, progressStep]); // Removed 'steps' from dependencies to prevent reset
 
   const CheckIcon = ({ completed, isActive }: { completed: boolean; isActive: boolean }) => {
     if (completed) {
