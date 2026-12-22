@@ -498,6 +498,8 @@ export async function createIndexes(): Promise<void> {
     console.log(' Created index: aiUsageEvents.aiUsageEvents_createdAt_idx');
     await aiUsageEvents.createIndex({ userId: 1, createdAt: -1 }, { name: 'aiUsageEvents_userId_createdAt_idx' });
     console.log(' Created index: aiUsageEvents.aiUsageEvents_userId_createdAt_idx');
+    await aiUsageEvents.createIndex({ source: 1, createdAt: 1 }, { name: 'aiUsageEvents_source_createdAt_idx' });
+    console.log(' Created index: aiUsageEvents.aiUsageEvents_source_createdAt_idx');
     
     console.log(' All database indexes created successfully');
   } catch (error: any) {

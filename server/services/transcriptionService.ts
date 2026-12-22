@@ -6,7 +6,7 @@
  */
 
 import { GoogleGenAI, Type } from '@google/genai';
-import { recordAiUsageFromGeminiResponse } from './aiUsageEventService';
+import { recordAiUsageFromGeminiResponse, type AiUsageContext } from './aiUsageEventService';
 
 const MODEL = 'gemini-3.8-flash';
 const TIMEOUT_MS = 120_000;
@@ -108,7 +108,7 @@ export function normalizeAudioMimeType(mimeType: string | undefined): string {
 export async function transcribeRecording(
   audio: Buffer,
   mimeType: string | undefined,
-  userId?: string | null,
+  usage: AiUsageContext = {},
 ): Promise<TranscriptionResult> {
   const response = await getAI().models.generateContent({
     model: MODEL,
@@ -129,7 +129,8 @@ export async function transcribeRecording(
     source: 'transcribe',
     model: MODEL,
     response,
-    userId,
+    module: 'oralExpression',
+    ...usage,
   });
 
   let parsed: any = {};

@@ -13,9 +13,8 @@ import { GoogleGenAI, Type } from '@google/genai';
 import { TEFSection, EvaluationResult } from '../../types';
 import { buildRubricSystemPrompt, buildEvaluationUserMessage } from '../../services/prompts/evaluation';
 import { normalizeEvaluationResult } from '../../services/gemini';
-import { recordAiUsageFromGeminiResponse } from './aiUsageEventService';
-
-const MODEL = 'gemini-3.8-flash';
+import { recordAiUsageFromGeminiResponse, type AiUsageContext } from './aiUsageEventService';
+import { billableOutputTokens, EVALUATION_MODEL as MODEL } from './geminiPricing';
 
 let aiClient: GoogleGenAI | null = null;
 function getAI(): GoogleGenAI {
@@ -38,6 +37,7 @@ export async function evaluateResponse(
   taskPartB?: any,
   eo2RemainingSeconds?: number,
   fluencyAnalysis?: any,
+  usageContext: AiUsageContext = {},
 ): Promise<EvaluationResult & { _usageMetadata?: { promptTokenCount: number; candidatesTokenCount: number } }> {
   const isFullExam = mode === 'full' && taskPartA && taskPartB;
   const systemPrompt = buildRubricSystemPrompt(section, isFullExam, mode);
@@ -209,6 +209,9 @@ export async function evaluateResponse(
         source: 'evaluation',
         model: MODEL,
         response,
+        module: section === 'WrittenExpression' ? 'writtenExpression' : 'oralExpression',
+        mode,
+        ...usageContext,
       });
 
       const rawResult = JSON.parse(response.text ?? '{}');
@@ -217,7 +220,7 @@ export async function evaluateResponse(
       if (usage) {
         (normalized as any)._usageMetadata = {
           promptTokenCount: usage.promptTokenCount ?? 0,
-          candidatesTokenCount: usage.candidatesTokenCount ?? 0,
+          candidatesTokenCount: billableOutputTokens(usage), // includes thinking tokens
         };
       }
       return normalized;

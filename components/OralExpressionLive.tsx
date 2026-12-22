@@ -101,6 +101,7 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
   const isMountedRef = useRef(true);
   const streamRef = useRef<MediaStream | null>(null);
   const currentSessionIdRef = useRef<string | null>(null); // Track sessionId for logging
+  const costSessionIdRef = useRef<string | null>(null); // Groups this exam's AI costs, including full exams and reconnects
   const currentLogPartRef = useRef<'A' | 'B' | null>(null); // Track which part we're logging
   
   const transcriptA = useRef('');
@@ -419,6 +420,7 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
       }
     }
     
+    costSessionIdRef.current ??= currentSessionIdRef.current ?? crypto.randomUUID();
     isLiveRef.current = true;
     if (isMountedRef.current) {
       // Only set status if not already connecting (from instructions)
@@ -1044,7 +1046,7 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
         // Optional: Configure response timeouts
         // responseTimeout: 30000, // 30 seconds - uncomment to customize
         // turnDetectionTimeout: 800, // 800ms - uncomment to customize (default from LIVE_API_CONFIG)
-      }, getToken);
+      }, getToken, { sessionId: costSessionIdRef.current ?? undefined, mode: scenario.mode });
 
       clearTimeout(connectionTimeout);
       sessionRef.current = await sessionPromise;
@@ -1227,7 +1229,10 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
         if (!recordingId && wavBlob && wavBlob.size > 0) {
           try {
             console.log('🎤 Transcribing recording for evaluation (recheck-quality path)...');
-            const tx = await geminiService.transcribeAudio(wavBlob, getToken);
+            const tx = await geminiService.transcribeAudio(wavBlob, getToken, {
+              sessionId: costSessionIdRef.current ?? undefined,
+              mode: scenario.mode,
+            });
             const t = (tx.transcript || '').trim();
             if (t) {
               evalTranscript = t;
@@ -1291,8 +1296,10 @@ export const OralExpressionLive: React.FC<Props> = ({ scenario, onFinish, onSess
           mockExamId,
           module as 'oralExpression' | undefined,
           undefined,
-          liveTranscriptFallback || undefined
+          liveTranscriptFallback || undefined,
+          costSessionIdRef.current ?? undefined
         );
+        costSessionIdRef.current = null;
         
         console.log('📋 Evaluation job submitted:', jobId);
         

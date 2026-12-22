@@ -2,6 +2,7 @@
  * Evaluation controller - handles evaluation job logic
  */
 
+import { cleanSessionId } from '../services/aiUsageEventService';
 import { Request, Response } from 'express';
 import { evaluationQueue } from '../jobs/evaluationQueue';
 import { EvaluationJobData } from '../jobs/jobTypes';
@@ -37,6 +38,7 @@ export const evaluationController = {
       writtenSectionBText,
       mockExamId,
       module,
+      sessionId,
     } = req.body;
 
     const transcriptTrimmed =
@@ -118,6 +120,7 @@ export const evaluationController = {
         writtenSectionBText,
         mockExamId,
         module,
+        sessionId: cleanSessionId(sessionId),
       } as EvaluationJobData
       // No priority option - processes in FIFO order (fair, first-come-first-served)
     );

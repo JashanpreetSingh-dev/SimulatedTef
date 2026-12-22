@@ -20,6 +20,13 @@ function toWsUrl(base: string): string {
   return base.replace(/^http/, 'ws');
 }
 
+/** Identifies the exam a live connection belongs to, for AI cost tracking. */
+export interface LiveSessionInfo {
+  sessionId?: string;
+  mode?: string;
+  part?: 'A' | 'B';
+}
+
 export interface ProxySession {
   sendRealtimeInput(input: { audio?: { data?: string; mimeType?: string }; text?: string }): void;
   close(): void;
@@ -44,6 +51,7 @@ export async function connectLiveProxy(
   callbacks: LiveCallbacks,
   systemInstruction: string,
   getToken: () => Promise<string | null>,
+  sessionInfo: LiveSessionInfo = {},
 ): Promise<ProxySession> {
   const token = await getToken();
   if (!token) throw new Error('Not authenticated — cannot start live session');
@@ -122,7 +130,7 @@ export async function connectLiveProxy(
   ws.onclose = (e) => callbacks.onclose?.(e);
 
   // Send init frame
-  ws.send(JSON.stringify({ type: 'init', systemInstruction }));
+  ws.send(JSON.stringify({ type: 'init', systemInstruction, ...sessionInfo }));
 
   const session: ProxySession = {
     sendRealtimeInput(input) {
